@@ -3206,6 +3206,43 @@ QtObject {
         qunsetenv("PINHOLE_HEADROOM");
     }
 
+    // With little memory free the stage gives the photo back to the main
+    // window: Asahi's Vulkan driver refuses what would leave under 1 GiB
+    // free, and the stage then shows a stale photo or unwritten texture.
+    void theStageStepsAsideWhenMemoryIsShort() {
+        constexpr qint64 MiB = 1024 * 1024, total = 16 * 1024 * MiB;
+        QVERIFY(!Stage::roomFor(1200 * MiB, total, false));
+        QVERIFY(Stage::roomFor(1600 * MiB, total, false));
+        // Once shown, it stays down to a smaller margin.
+        QVERIFY(Stage::roomFor(1400 * MiB, total, true));
+        QVERIFY(!Stage::roomFor(1200 * MiB, total, true));
+        // A fiftieth of a large memory is the reserve where that is more.
+        QVERIFY(!Stage::roomFor(2500 * MiB, 128 * 1024 * MiB, false));
+
+        qint64 available = 0, all = 0;
+        QVERIFY(Stage::parseMeminfo("MemTotal:       16000000 kB\nMemFree:  10 kB\nMemAvailable:    7000000 kB\n",
+                                    &available, &all));
+        QCOMPARE(available, 7000000ll * 1024);
+        QCOMPARE(all, 16000000ll * 1024);
+        QVERIFY(!Stage::parseMeminfo("MemTotal: 16000000 kB\n", &available, &all));
+
+        ColourDisplay display;
+        Stage stage(&display);
+        QVERIFY(stage.room());
+        QSignalSpy changed(&stage, &Stage::roomChanged);
+        qputenv("PINHOLE_MEMAVAILABLE_MB", "400");
+        stage.checkRoom();
+        QVERIFY(!stage.room());
+        qputenv("PINHOLE_MEMAVAILABLE_MB", "1400");
+        stage.checkRoom();
+        QVERIFY(!stage.room());
+        qputenv("PINHOLE_MEMAVAILABLE_MB", "3000");
+        stage.checkRoom();
+        QVERIFY(stage.room());
+        QCOMPARE(changed.count(), 2);
+        qunsetenv("PINHOLE_MEMAVAILABLE_MB");
+    }
+
     // A 10-bit frame of patches, each a BT.2020 R'G'B' made Y'CbCr (video
     // range), planar or as P010.
     static QVideoFrame hdrFrame(QSize size, bool p010, bool hlg, const std::vector<std::array<double, 3>> &patches) {

@@ -12,6 +12,7 @@
 #include <QSGMaterialShader>
 #include <QSGTexture>
 #include <QColorSpace>
+#include <QFile>
 #include <QSettings>
 #include <QSurfaceFormat>
 #include <QStandardPaths>
@@ -20,6 +21,7 @@
 #include <QtWaylandClient/private/qwaylandsubsurface_p.h>
 #include <QtWaylandClient/private/qwaylandwindow_p.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -243,6 +245,63 @@ void Stage::create(QQmlEngine *engine, QQuickWindow *main, bool scrgb) {
     }, Qt::DirectConnection);
     m_window = window;
     emit windowChanged();
+}
+
+bool Stage::parseMeminfo(const QByteArray &meminfo, qint64 *available, qint64 *total) {
+    bool haveAvailable = false, haveTotal = false;
+    for (const QByteArray &line : meminfo.split('\n')) {
+        const bool isAvailable = line.startsWith("MemAvailable:"), isTotal = line.startsWith("MemTotal:");
+        if (!isAvailable && !isTotal)
+            continue;
+        const QList<QByteArray> parts = line.simplified().split(' ');
+        bool ok = false;
+        const qint64 kib = parts.size() >= 2 ? parts[1].toLongLong(&ok) : 0;
+        if (!ok)
+            continue;
+        if (isAvailable) {
+            *available = kib * 1024;
+            haveAvailable = true;
+        } else {
+            *total = kib * 1024;
+            haveTotal = true;
+        }
+    }
+    return haveAvailable && haveTotal;
+}
+
+bool Stage::roomFor(qint64 available, qint64 total, bool shown) {
+    constexpr qint64 MiB = 1024 * 1024;
+    // Mesa's hk_device_memory.c: what must stay free after an allocation.
+    const qint64 reserve = std::max<qint64>(1024 * MiB, total / 50);
+    // Above it, the stage's own: three fp16 images of a 3456 by 2160
+    // display (57 MiB each), the photo and its gain map at the screen's
+    // pixels with their mipmaps and staging, and the video's frames.
+    return available >= reserve + (shown ? 256 : 512) * MiB;
+}
+
+void Stage::checkRoom() {
+    qint64 available = 0, total = 0;
+    bool known = false;
+    const QByteArray stand = qgetenv("PINHOLE_MEMAVAILABLE_MB");
+    if (!stand.isEmpty()) {
+        available = stand.toLongLong() * 1024 * 1024;
+        total = 16ll * 1024 * 1024 * 1024;
+        known = true;
+    } else {
+        QFile file(QStringLiteral("/proc/meminfo"));
+        // Read whole (it is a few kilobytes): the file has no size to read to.
+        known = file.open(QIODevice::ReadOnly) && parseMeminfo(file.readAll(), &available, &total);
+    }
+    // Where the kernel does not say, as the driver: room.
+    const bool room = !known || roomFor(available, total, m_room);
+    if (room == m_room)
+        return;
+    m_room = room;
+    std::fprintf(stderr, room ? "pinhole: memory free again (%lld MiB): the stage draws the photo\n"
+                              : "pinhole: little memory free (%lld MiB): the photo drawn without the stage, in SDR, "
+                                "until there is more\n",
+                 available / (1024 * 1024));
+    emit roomChanged();
 }
 
 bool Stage::placeBelow(QQuickWindow *window) {

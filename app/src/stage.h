@@ -53,6 +53,10 @@ class Stage : public QObject {
     Q_PROPERTY(bool fullHdr READ fullHdr WRITE setFullHdr NOTIFY fullHdrChanged)
     // Its window (Stage.qml), once made; null where there is none.
     Q_PROPERTY(QQuickWindow *window READ window NOTIFY windowChanged)
+    // Memory enough for the stage to draw (checkRoom()): its fp16
+    // swapchain and the photo's textures. Without it the main window
+    // draws the photo itself, in SDR.
+    Q_PROPERTY(bool room READ room NOTIFY roomChanged)
 public:
     // Decided from `display` as it is now, before the window is made.
     explicit Stage(ColourDisplay *display, QObject *parent = nullptr);
@@ -63,6 +67,23 @@ public:
     bool fullHdr() const { return m_fullHdr; }
     void setFullHdr(bool on);
     QQuickWindow *window() const { return m_window; }
+    bool room() const { return m_room; }
+
+    // Asks the kernel how much memory is free (MemAvailable) and decides
+    // room by roomFor(). Mesa's Asahi Vulkan driver refuses any allocation
+    // that would leave less than its reserve free; then the stage's
+    // swapchain cannot be made and its photo's upload is dropped, and
+    // what it shows is the last photo or texture memory never written.
+    // PINHOLE_MEMAVAILABLE_MB stands in for the kernel's figure, for tests.
+    Q_INVOKABLE void checkRoom();
+    // Whether `available` bytes free leave the stage room, of `total`:
+    // the driver's reserve (1 GiB, or a fiftieth of the memory where that
+    // is more) and a margin above it, the larger to take over than to stay
+    // (`shown`), so it does not flicker on the line.
+    static bool roomFor(qint64 available, qint64 total, bool shown);
+    // MemAvailable and MemTotal from /proc/meminfo's text, in bytes; false
+    // where either is missing.
+    static bool parseMeminfo(const QByteArray &meminfo, qint64 *available, qint64 *total);
 
     // Makes its window (Stage.qml) where it is wanted, once the main window
     // is: a child of it (a subsurface on Wayland), with an scRGB swapchain
@@ -81,6 +102,7 @@ signals:
     void usableChanged();
     void fullHdrChanged();
     void windowChanged();
+    void roomChanged();
 
 public:
     void make(QQmlEngine *engine, QQuickWindow *main);
@@ -95,6 +117,7 @@ private:
     bool m_usable = false;
     bool m_fullHdr = true;
     bool m_checked = false;
+    bool m_room = true;
 };
 
 // One window's subsurface placed under its parent's surface, through Qt

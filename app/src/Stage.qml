@@ -47,7 +47,7 @@ Window {
     // settled first (PINHOLE_SELFTEST=stage).
     property bool paused: false
     // Open, grown, still and not dragged away: where the stage shows.
-    readonly property bool settled: stage.usable && !paused && photoViewer !== null && viewer.open && viewer.index >= 0
+    readonly property bool settled: stage.usable && stage.room && !paused && photoViewer !== null && viewer.open && viewer.index >= 0
                                     && photoViewer.progress === 1 && viewer.offset === 0 && viewer.dismiss === 0
                                     && !photoViewer.closing
     readonly property var sharpest: photoViewer !== null ? photoViewer.sharpest : null
@@ -75,6 +75,17 @@ Window {
     // headroom, are shown: none on a stage without scRGB.
     readonly property real gamutWeight: stage.scrgb ? fade * hold : 0
     readonly property real hdrWeight: stage.scrgb ? fade * hold * full : 0
+
+    // Memory enough for its swapchain and photo, asked each second while
+    // the viewer is open (stage.h, checkRoom()): without it the main window
+    // keeps the photo, and takes it back from a stage already showing.
+    Timer {
+        interval: 1000
+        repeat: true
+        triggeredOnStart: true
+        running: stage.usable && viewer.open
+        onTriggered: stage.checkRoom()
+    }
 
     // What it shows: the viewer's sharpest image while settled, kept while
     // it goes away, let go once it has.
