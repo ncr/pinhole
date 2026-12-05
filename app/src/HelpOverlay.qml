@@ -84,11 +84,15 @@ Item {
     // three, for the card to fit the one that needs the most. Only while it
     // shows: every command made or gone (a plugin loading, a menu) would
     // make it all again, unseen, a quarter of a second as the window opens.
+    // Fading out, or while the palette runs a command (run()), it is kept
+    // as it was: a mode starting makes and drops commands dozens of times.
     readonly property var sections: {
         if (!visible)
             return ({})
-        keymap.revision
-        plugins.revision
+        if (shown && !running.now) {
+            keymap.revision
+            plugins.revision
+        }
         const commands = keymap.actions().slice().sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line)
         const sectionOf = c => {
             const plugin = order.indexOf(c.section) < 0 ? c.plugin() : ""
@@ -141,7 +145,7 @@ Item {
     readonly property string query: field.text
     readonly property bool searching: query.trim() !== ""
     readonly property var entries: {
-        if (!searching)
+        if (!searching || !shown)
             return []
         const byKey = {}
         for (const c of keymap.actions())
@@ -203,7 +207,7 @@ Item {
     // asks that again.
     property var results: []
     function search() {
-        if (!shown)
+        if (!shown || running.now)
             return
         const was = results[current]
         const found = !searching ? [] : fuzzy.rank(query, candidates).map(i => {
@@ -239,12 +243,21 @@ Item {
     }
     // Done as its key would do it, then the help put away: the keys given
     // back first, for what it does to take them. (The grid's buttons are
-    // there under the help, their keys usable, until it goes.)
+    // there under the help, their keys usable, until it goes.) Meanwhile
+    // the palette is not made again: a mode starting makes and drops
+    // commands dozens of times (Select mode's), and each would find it all
+    // again, the window still for seconds.
+    readonly property var running: ({ now: false })
     function run(entry) {
         if (!entry || !entry.runnable || !entry.command.liveIn(under))
             return
         giveFocusBack()
-        entry.command.trigger()
+        running.now = true
+        try {
+            entry.command.trigger()
+        } finally {
+            running.now = false
+        }
         shown = false
     }
 
