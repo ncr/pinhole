@@ -267,7 +267,8 @@ PanelWindow {
   property real now: Date.now()
   Timer { interval: 30000; repeat: true; running: popup.open; triggeredOnStart: true; onTriggered: popup.now = Date.now() }
   function age(ms) {
-    var minutes = Math.floor((popup.now - ms) / 60000)
+    var clock = popup.store ? Math.max(popup.now, popup.store.now) : popup.now
+    var minutes = Math.floor((clock - ms) / 60000)
     if (minutes < 1) return strings.t("now")
     if (minutes < 60) return strings.tn("minutes", minutes).arg(Commons.I18n.formatNumber(minutes))
     var hours = Math.floor(minutes / 60)

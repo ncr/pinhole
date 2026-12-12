@@ -10,8 +10,8 @@ import qs.Commons as Commons
 // As in Pinhole: a square of the photo's middle, its average colour until
 // the thumbnail is read, a video's mark and length in its corner as the
 // grid draws them, and a border of
-// the accent around one chosen. A photo new since the panel was last
-// opened has a dot of the accent.
+// the accent around one chosen. An unseen photo added in the last 15
+// minutes has a dot of the accent.
 //
 // The drag is a real Wayland one (Drag.Automatic): text/uri-list of the
 // files `pinhole export` made, which file managers, browsers and chats
@@ -187,7 +187,7 @@ Item {
     styleColor: Qt.rgba(0, 0, 0, 0.75)
   }
 
-  // New since the panel was last looked at: a dot of the accent, lit as
+  // Unseen and added in the last 15 minutes: a dot of the accent, lit as
   // the video mark is.
   NeonMark {
     id: freshNeon
