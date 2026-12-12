@@ -5,7 +5,7 @@ import qs.Commons as Commons
 import qs.Ui
 
 // Pinhole on the bar: its camera obscura, lit in the accent with the number
-// of photos that came since the panel was last opened. A click opens the
+// of unseen photos added in the last 15 minutes. A click opens the
 // newest as a small grid to drag them from (PinholeStore, RecentPopup).
 // A right click opens Pinhole; the icon dragged off the bar by the right
 // button opens it where it is let go (the left button's drag is the bar's
@@ -152,7 +152,7 @@ Panel {
         }
       }
 
-      // How many photos came since the panel was last opened.
+      // How many unseen photos came in the last 15 minutes.
       Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         visible: root.badgeText !== ""

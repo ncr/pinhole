@@ -7,9 +7,9 @@ import qs.Commons
 import qs.Commons as Commons
 
 // What the bar knows of Pinhole's library: the photos added most lately,
-// which of them are new since the panel was last looked at, and the files
-// they are dragged out as. One for the whole shell: the bar has a widget on
-// every monitor, and they all show this.
+// which of them are still new (unseen and added in the last 15 minutes),
+// and the files they are dragged out as. One for the whole shell: the bar
+// has a widget on every monitor, and they all show this.
 //
 // Pinhole does the work: `pinhole recent --follow` says the newest photos
 // each time the library changes (read from its index, no service held
@@ -37,12 +37,18 @@ Singleton {
   // read from its file. Kept per computer.
   property real seenAdded: -1
   // While the panel is open: what was seen before it opened, so the photos
-  // new to this look keep their mark until it closes.
+  // new to this look keep their mark until it closes (or until they age out).
   property real seenBefore: -1
+  // How long an unseen photo stays marked new before stopping on its own.
+  readonly property real newFor: 15 * 60 * 1000
+  // Wall-clock time (ms since 1970), updated whenever freshness can change
+  // so bindings drop photos once they pass `newFor`.
+  property real now: Date.now()
   readonly property int freshCount: {
     if (seenAdded < 0) return 0
+    var cutoff = Math.max(seenAdded, now - newFor)
     var n = 0
-    for (var i = 0; i < items.length; i++) if (items[i].added > seenAdded) n++
+    for (var i = 0; i < items.length; i++) if (items[i].added > cutoff) n++
     return n
   }
 
@@ -73,19 +79,49 @@ Singleton {
   // keeps a day): made again after half of that.
   readonly property real freshFor: 12 * 3600 * 1000
 
-  function isFresh(item) { return seenBefore >= 0 && item.added > seenBefore }
+  function isFresh(item) {
+    return seenBefore >= 0 && item.added > Math.max(seenBefore, now - newFor)
+  }
   function isReady(id) {
     var p = prepared[key(id)]
     return !!p && Date.now() - p.at < freshFor
+  }
+
+  // Runs only while at least one photo is still new: wakes when the oldest
+  // of them reaches `newFor` (or every 30 s meanwhile, so sleep/wake does
+  // not leave an expired badge behind).
+  Timer {
+    id: freshExpiry
+    onTriggered: {
+      root.now = Date.now()
+      root.scheduleExpiry()
+    }
+  }
+
+  function scheduleExpiry() {
+    var since = open ? seenBefore : seenAdded
+    if (since < 0) { freshExpiry.stop(); return }
+    var earliest = Infinity
+    for (var i = 0; i < items.length; i++) {
+      var added = items[i].added
+      if (added <= since) continue
+      var remaining = added + newFor - now
+      if (remaining > 0 && remaining < earliest) earliest = remaining
+    }
+    if (!isFinite(earliest)) { freshExpiry.stop(); return }
+    freshExpiry.interval = Math.max(50, Math.min(30000, Math.ceil(earliest) + 50))
+    freshExpiry.restart()
   }
 
   function showOn(anchor, bar, owner) {
     anchorItem = anchor
     anchorBar = bar
     anchorOwner = owner
+    now = Date.now()
     seenBefore = seenAdded
     open = true
     markSeen()
+    scheduleExpiry()
     prepare(items.map(function(item) { return item.id }))
   }
   function hide() { open = false }
@@ -95,7 +131,10 @@ Singleton {
     selected = ({})
     markSeen()
     seenBefore = seenAdded
+    scheduleExpiry()
   }
+
+  onSeenAddedChanged: scheduleExpiry()
 
   function markSeen() {
     var newest = items.length > 0 ? items[0].added : 0
@@ -216,6 +255,7 @@ Singleton {
       var item = clean(said.items[i])
       if (item) list.push(item)
     }
+    now = Date.now()
     items = list
     loaded = true
     missing = false
@@ -224,11 +264,13 @@ Singleton {
     Qt.callLater(addNext)
     if (seenAdded >= 0 && open) markSeen()
     else if (seenAdded >= 0 && ownOnly(list)) markSeen()
+    scheduleExpiry()
     // What has just come is what will be dragged: its file is made now,
     // so the drag is under way the moment it starts.
     var fresh = []
+    var cutoff = Math.max(seenAdded, now - newFor)
     for (var j = 0; j < list.length; j++)
-      if (open || (seenAdded >= 0 && list[j].added > seenAdded)) fresh.push(list[j].id)
+      if (open || (seenAdded >= 0 && list[j].added > cutoff)) fresh.push(list[j].id)
     prepare(fresh)
     var known = {}
     for (var k = 0; k < list.length; k++) known[list[k].id] = true
@@ -239,9 +281,9 @@ Singleton {
 
   // Everything new is what was just dropped on the bar from here.
   function ownOnly(list) {
-    var now = Date.now(), fresh = 0
+    var cutoff = Math.max(seenAdded, now - newFor), fresh = 0
     for (var i = 0; i < list.length; i++) {
-      if (list[i].added <= seenAdded) continue
+      if (list[i].added <= cutoff) continue
       var until = ownNames[stem(list[i].name)]
       if (!until || until < now) return false
       fresh++
@@ -525,8 +567,12 @@ Singleton {
     onLoaded: {
       var seen = -1
       try { seen = Number(JSON.parse(text()).seenAdded) } catch (e) {}
-      if (isFinite(seen) && seen > 0) root.seenAdded = seen
-      else firstLook.start()
+      if (isFinite(seen) && seen > 0) {
+        root.now = Date.now()
+        root.seenAdded = seen
+      } else {
+        firstLook.start()
+      }
     }
     // First run: nothing is new until something comes.
     onLoadFailed: firstLook.start()
