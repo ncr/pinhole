@@ -46,7 +46,9 @@ def package_expectations(root):
             expected.add('usr/lib/pinhole/' + '/'.join(parts))
         elif parts[0] == 'plugins' and len(parts) > 2 and parts[1] in plugins and (
                 len(parts) == 3 or (len(parts) == 4 and parts[2] == 'i18n')):
-            expected.add('usr/lib/pinhole/' + '/'.join(parts))
+            # Plugin shaders (*.frag) are baked by app/bin/build and installed as *.frag.qsb.
+            suffix = '.qsb' if len(parts) == 3 and parts[-1].endswith('.frag') else ''
+            expected.add('usr/lib/pinhole/' + '/'.join(parts) + suffix)
     return expected
 
 
