@@ -74,13 +74,17 @@ class PasswordManagerHelperTests(unittest.TestCase):
                 "op",
                 """
 import json, sys
-if sys.argv[1:3] == ["item", "list"]:
+if sys.argv[1:3] == ["account", "list"]:
+    print(json.dumps([{"account_uuid": "ACC1", "email": "jan@example.com"}]))
+elif sys.argv[1:3] == ["item", "list"]:
+    assert sys.stdin.isatty()
     print(json.dumps([
         {"id": "other", "title": "GitHub", "urls": [{"href": "https://github.com"}], "additional_information": "dev"},
         {"id": "ic1", "title": "Konto Apple", "vault": {"id": "v1", "name": "Personal"},
          "urls": [{"href": "https://www.icloud.com/"}], "additional_information": "jan@example.com"},
     ]))
 elif sys.argv[1:3] == ["item", "get"]:
+    assert sys.stdin.isatty()
     assert "ic1" in sys.argv and "--reveal" in sys.argv and "--vault" in sys.argv and "v1" in sys.argv
     print(json.dumps({
         "id": "ic1",
@@ -106,7 +110,9 @@ elif sys.argv[1:3] == ["item", "get"]:
                 "op",
                 """
 import json, sys
-if sys.argv[1:3] == ["item", "list"]:
+if sys.argv[1:3] == ["account", "list"]:
+    print(json.dumps([{"account_uuid": "ACC1", "email": "one@example.com"}]))
+elif sys.argv[1:3] == ["item", "list"]:
     print(json.dumps([
         {"id": "a1", "title": "Apple ID", "vault": {"id": "v1", "name": "Personal"},
          "urls": [{"href": "https://appleid.apple.com"}], "additional_information": "one@example.com"},
@@ -142,13 +148,24 @@ elif sys.argv[1:3] == ["item", "get"]:
 
     def test_1password_cancelled_and_quick_access_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            write_executable(tmp, "op", 'import sys; sys.stderr.write("[ERROR] authorization cancelled\\n"); sys.exit(1)\n')
+            write_executable(
+                tmp,
+                "op",
+                """
+import json, sys
+if sys.argv[1:3] == ["account", "list"]:
+    print(json.dumps([{"account_uuid": "ACC1", "email": "me@example.com"}]))
+else:
+    sys.stderr.write("[ERROR] authorization cancelled\\n")
+    sys.exit(1)
+""",
+            )
             data, _ = self.run_helper(["find", "1password"], tmp)
             self.assertEqual(data, {"state": "cancelled"})
 
-            # Not configured op falls back to 1password --quick-access when GUI exists.
+            # No configured accounts in op falls back to 1password --quick-access when GUI exists.
             marker = Path(tmp) / "opened.txt"
-            write_executable(tmp, "op", 'import sys; sys.stderr.write("[ERROR] no accounts configured\\n"); sys.exit(1)\n')
+            write_executable(tmp, "op", 'import sys; print("[]")\n')
             write_executable(
                 tmp,
                 "1password",

@@ -1848,6 +1848,11 @@ QtObject {
         QVERIFY(!bench.js("pinhole.has('no-such-program-here')").toBool());
         QVERIFY(!bench.js("pinhole.has('../sh')").toBool());
         QVERIFY(!bench.js("pinhole.has('')").toBool());
+        const QString helper = bench.host->dir() + "/own-helper";
+        write(helper, "#!/bin/sh\n");
+        QFile::setPermissions(helper, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        QVERIFY(bench.js("pinhole.has('own-helper')").toBool());
+        QVERIFY(bench.js("pinhole.has('./own-helper')").toBool());
         QVERIFY(Plugins::manifestWarnings(QString(), QJsonObject{{"requires", QJsonArray{"magick"}}}).isEmpty());
         QVERIFY(Plugins::manifestWarnings(QString(), QJsonObject{{"requires", "magick"}}).join(" ").contains("list of the programs"));
     }

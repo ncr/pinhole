@@ -640,10 +640,11 @@ bool PluginHost::exists(const QString &path) const { return QFileInfo::exists(pa
 bool PluginHost::has(const QString &program) const {
     if (program.isEmpty() || program.contains(QLatin1String("..")))
         return false;
-    // Its own, by a path in its folder; else on PATH, as run() finds it.
+    // Its own, in its folder (by name or relative path); else on PATH, as
+    // run() finds it.
     if (program.contains('/'))
         return !program.startsWith('/') && QFileInfo(m_dir + '/' + program).isExecutable();
-    return !QStandardPaths::findExecutable(program).isEmpty();
+    return QFileInfo(m_dir + '/' + program).isExecutable() || !QStandardPaths::findExecutable(program).isEmpty();
 }
 
 double PluginHost::fileSize(const QString &path) const { return double(QFileInfo(path).size()); }
