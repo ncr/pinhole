@@ -12,11 +12,15 @@
 #include <QImage>
 #include <QImageReader>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QMimeData>
+#include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 
 Incoming::Incoming(ServiceClient *service, QObject *parent) : QObject(parent), m_service(service) {
     connect(service, &ServiceClient::announced, this, &Incoming::heard);
+    connect(service, &ServiceClient::healthChanged, this, &Incoming::scheduleFlush);
     // "Added…" stays a few seconds; what failed stays until dismissed.
     m_fade.setSingleShot(true);
     m_fade.setInterval(4000);
@@ -26,14 +30,219 @@ Incoming::Incoming(ServiceClient *service, QObject *parent) : QObject(parent), m
         m_status.clear();
         emit changed();
     });
+    // Coalesce source + health events arriving in the same socket read before
+    // deciding whether the source is really signed in and reachable.
+    m_flush.setSingleShot(true);
+    m_flush.setInterval(0);
+    connect(&m_flush, &QTimer::timeout, this, &Incoming::flushPending);
+
+    loadPending();
+    if (!m_pending.isEmpty())
+        scheduleFlush();
 }
 
 Incoming::~Incoming() {
-    for (const QString &path : m_cleanup)
-        QFile::remove(path);
-    for (const Drop &drop : m_queue)
+    if (!m_active.fromPending) {
+        for (const QString &path : m_active.cleanup)
+            QFile::remove(path);
+    }
+    for (const Drop &drop : m_queue) {
+        if (drop.fromPending)
+            continue;
         for (const QString &path : drop.cleanup)
             QFile::remove(path);
+    }
+}
+
+QString Incoming::pendingDir() {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + QStringLiteral("/pinhole/pending-add");
+}
+
+QString Incoming::pendingFile() { return pendingDir() + QStringLiteral("/queue.json"); }
+
+bool Incoming::isDeferrableHealth(const QString &health) {
+    return health == QLatin1String("needs_sign_in") || health == QLatin1String("offline");
+}
+
+bool Incoming::isDeferrableError(const QString &code) {
+    return code == QLatin1String("needs_sign_in") || code == QLatin1String("unavailable");
+}
+
+int Incoming::pendingCount() const {
+    const QString current = m_service->source().value("id").toString();
+    if (current.isEmpty())
+        return 0;
+    int count = 0;
+    for (const PendingItem &item : m_pending)
+        if (item.source == current)
+            ++count;
+    return count;
+}
+
+QString Incoming::persistStaged(const QString &path) {
+    const QString root = QDir::cleanPath(pendingDir());
+    const QString clean = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    if (clean.startsWith(root + '/'))
+        return clean;
+    if (!QDir().mkpath(root))
+        return path;
+    const QFileInfo info(clean);
+    const QString base = info.completeBaseName();
+    const QString ext = info.suffix();
+    QString dest = ext.isEmpty() ? QStringLiteral("%1/%2").arg(root, base)
+                                 : QStringLiteral("%1/%2.%3").arg(root, base, ext);
+    for (int n = 2; QFileInfo::exists(dest); ++n) {
+        dest = ext.isEmpty() ? QStringLiteral("%1/%2-%3").arg(root, base).arg(n)
+                             : QStringLiteral("%1/%2-%3.%4").arg(root, base).arg(n).arg(ext);
+    }
+    if (QFile::rename(clean, dest))
+        return dest;
+    // Across filesystems (e.g. ~/.cache vs ~/.local/state on separate mounts).
+    if (QFile::copy(clean, dest)) {
+        QFile::remove(clean);
+        return dest;
+    }
+    return clean;
+}
+
+void Incoming::loadPending() {
+    m_pending.clear();
+    QFile file(pendingFile());
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isArray())
+        return;
+    bool pruned = false;
+    for (const QJsonValue &v : doc.array()) {
+        const QJsonObject o = v.toObject();
+        const QString source = o.value("source").toString();
+        const QString placeName = o.value("place").toString();
+        const QString path = o.value("path").toString();
+        const bool owned = o.value("owned").toBool();
+        if (source.isEmpty() || path.isEmpty() || !QFileInfo::exists(path)) {
+            pruned = true;
+            continue;
+        }
+        m_pending.append(PendingItem{source, placeName, path, owned});
+    }
+    if (pruned)
+        savePending();
+}
+
+void Incoming::savePending() const {
+    const QString target = pendingFile();
+    if (m_pending.isEmpty()) {
+        QFile::remove(target);
+        return;
+    }
+    if (!QDir().mkpath(pendingDir()))
+        return;
+    QJsonArray items;
+    for (const PendingItem &item : m_pending) {
+        items.append(QJsonObject{
+            {"source", item.source},
+            {"place", item.place},
+            {"path", item.path},
+            {"owned", item.owned},
+        });
+    }
+    QSaveFile file(target);
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    file.write(QJsonDocument(items).toJson(QJsonDocument::Compact));
+    file.commit();
+}
+
+QString Incoming::deferredNote(const QString &source, const QString &placeName, const QString &reasonCode) const {
+    int count = 0;
+    bool hasFolders = false;
+    for (const PendingItem &item : m_pending) {
+        if (item.source != source)
+            continue;
+        ++count;
+        if (QFileInfo(item.path).isDir())
+            hasFolders = true;
+    }
+    const QString shownPlace = placeName.isEmpty() ? place() : placeName;
+    if (reasonCode == QLatin1String("needs_sign_in")) {
+        return hasFolders ? tr("Saved for %1 — will sync once signed in").arg(shownPlace)
+                          : tr("Saved %n file(s) for %1 — will sync once signed in", "", std::max(1, count)).arg(shownPlace);
+    }
+    return hasFolders ? tr("Saved for %1 — will sync once online").arg(shownPlace)
+                      : tr("Saved %n file(s) for %1 — will sync once online", "", std::max(1, count)).arg(shownPlace);
+}
+
+void Incoming::deferDrop(const Drop &drop, const QString &reasonCode) {
+    if (drop.source.isEmpty() || drop.paths.isEmpty())
+        return;
+    const QSet<QString> ownedSet(drop.cleanup.begin(), drop.cleanup.end());
+    for (const QString &path : drop.paths) {
+        if (!QFileInfo::exists(path))
+            continue;
+        const bool owned = ownedSet.contains(path);
+        const QString savedPath = owned ? persistStaged(path) : path;
+        bool already = false;
+        for (const PendingItem &existing : std::as_const(m_pending)) {
+            if (existing.source == drop.source && existing.path == savedPath) {
+                already = true;
+                break;
+            }
+        }
+        if (!already)
+            m_pending.append(PendingItem{drop.source, drop.place, savedPath, owned});
+    }
+    savePending();
+    if (!m_busy)
+        note(deferredNote(drop.source, drop.place, reasonCode));
+    else
+        emit changed();
+}
+
+void Incoming::scheduleFlush() {
+    if (m_busy || m_pending.isEmpty())
+        return;
+    if (m_service->health() != QLatin1String("fine"))
+        return;
+    m_flush.start();
+}
+
+void Incoming::flushPending() {
+    if (m_busy || m_pending.isEmpty())
+        return;
+    if (m_service->health() != QLatin1String("fine"))
+        return;
+    const QString currentSource = m_service->source().value("id").toString();
+    if (currentSource.isEmpty() || accepts().isEmpty())
+        return;
+
+    bool pruned = false;
+    QStringList paths;
+    QStringList ownedPaths;
+    QString placeName = place();
+    for (int i = 0; i < m_pending.size();) {
+        const PendingItem &item = m_pending[i];
+        if (!QFileInfo::exists(item.path)) {
+            m_pending.removeAt(i);
+            pruned = true;
+            continue;
+        }
+        if (item.source == currentSource) {
+            paths.append(item.path);
+            if (item.owned)
+                ownedPaths.append(item.path);
+            if (placeName.isEmpty())
+                placeName = item.place;
+        }
+        ++i;
+    }
+    if (pruned) {
+        savePending();
+        emit changed();
+    }
+    if (paths.isEmpty())
+        return;
+    enqueue(Drop{paths, currentSource, placeName, ownedPaths, true});
 }
 
 bool Incoming::ownCopy(const QString &path) {
@@ -96,20 +305,27 @@ void Incoming::add(const QList<QUrl> &urls) {
     }
     if (paths.isEmpty())
         return;
+    const Drop drop{paths, m_service->source().value("id").toString(), place(), {}};
+    if (isDeferrableHealth(m_service->health()) && !drop.source.isEmpty()) {
+        deferDrop(drop, m_service->health());
+        return;
+    }
     // For the source shown when they were dropped: one switched to while
     // they wait their turn is not where they go (the service refuses).
-    enqueue(Drop{paths, m_service->source().value("id").toString(), place(), {}});
+    enqueue(drop);
 }
 
-QString Incoming::stageImage(const QMimeData *mime, const QStringList &takes) const {
+QString Incoming::stageImage(const QMimeData *mime, const QStringList &takes, const QString &rootDir) const {
     auto acceptedExt = [&takes](const QStringList &candidates) -> QString {
         for (const QString &ext : candidates)
             if (takes.contains(ext))
                 return ext;
         return {};
     };
-    auto uniquePath = [](const QString &ext) -> QString {
-        const QString root = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/pasted");
+    auto uniquePath = [&rootDir](const QString &ext) -> QString {
+        const QString root = rootDir.isEmpty()
+                                 ? QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/pasted")
+                                 : rootDir;
         if (!QDir().mkpath(root))
             return {};
         const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm-ss"));
@@ -236,12 +452,19 @@ bool Incoming::pasteMime(const QMimeData *mime) {
         }
     }
 
-    const QString staged = stageImage(mime, takes);
+    const QString sourceId = m_service->source().value("id").toString();
+    const bool defer = isDeferrableHealth(m_service->health()) && !sourceId.isEmpty();
+    const QString staged = stageImage(mime, takes, defer ? pendingDir() : QString());
     if (staged.isEmpty()) {
         note(tr("No photo on the clipboard"));
         return false;
     }
-    enqueue(Drop{{staged}, m_service->source().value("id").toString(), place(), {staged}});
+    const Drop drop{{staged}, sourceId, place(), {staged}};
+    if (defer) {
+        deferDrop(drop, m_service->health());
+        return true;
+    }
+    enqueue(drop);
     return true;
 }
 
@@ -251,7 +474,7 @@ void Incoming::start(const Drop &drop) {
     m_busy = true;
     m_progress = 0;
     m_place = drop.place;
-    m_cleanup = drop.cleanup;
+    m_active = drop;
     // Files dropped as they are; a folder's are not counted here (a big
     // folder on a slow disk must not hold the window still before anything
     // is sent), and the service counts assets, a Live Photo's two files as
@@ -277,6 +500,40 @@ void Incoming::start(const Drop &drop) {
                             finished(result);
                             return;
                         }
+                        if (isDeferrableError(code) && !m_active.source.isEmpty()) {
+                            Drop deferred = std::move(m_active);
+                            m_active = {};
+                            m_busy = false;
+                            m_progress = 1;
+                            QList<Drop> remaining, alsoDefer;
+                            for (Drop &q : m_queue) {
+                                if (q.source == deferred.source)
+                                    alsoDefer.append(std::move(q));
+                                else
+                                    remaining.append(std::move(q));
+                            }
+                            m_queue = std::move(remaining);
+                            deferDrop(deferred, code);
+                            for (const Drop &q : alsoDefer)
+                                deferDrop(q, code);
+                            if (!m_queue.isEmpty())
+                                start(m_queue.takeFirst());
+                            return;
+                        }
+                        if (m_active.fromPending &&
+                            (code == QLatin1String("other_source") || code == QLatin1String("no_service") ||
+                             code == QLatin1String("incompatible"))) {
+                            m_active = {};
+                            m_busy = false;
+                            m_progress = 1;
+                            m_status.clear();
+                            m_problems.clear();
+                            m_failed = 0;
+                            emit changed();
+                            if (!m_queue.isEmpty())
+                                start(m_queue.takeFirst());
+                            return;
+                        }
                         m_problems = {reason(code, {})};
                         m_failed = std::max(1, m_files);
                         finished({});
@@ -284,6 +541,12 @@ void Incoming::start(const Drop &drop) {
 }
 
 void Incoming::heard(const QString &name, const QJsonObject &details) {
+    if (name == QLatin1String("source")) {
+        emit changed();
+        if (!m_pending.isEmpty())
+            scheduleFlush();
+        return;
+    }
     if (name != QLatin1String("adding") || !m_busy)
         return;
     const double bytes = details.value("bytes").toDouble();
@@ -292,12 +555,19 @@ void Incoming::heard(const QString &name, const QJsonObject &details) {
 }
 
 void Incoming::finished(const QJsonObject &result) {
+    const Drop active = std::move(m_active);
+    m_active = {};
     int added = 0, duplicates = 0;
+    QSet<QString> deferredSet;
+    QStringList deferredOrder;
+    QString deferCode;
     for (const QJsonValue &v : result.value("files").toArray()) {
         const QJsonObject file = v.toObject();
         const QString state = file.value("state").toString();
-        const QString name = QFileInfo(file.value("file").toString()).fileName();
-        const int files = std::max<int>(1, file.value("files").toArray().size());
+        const QString filePath = file.value("file").toString();
+        const QString name = QFileInfo(filePath).fileName();
+        const QJsonArray fileParts = file.value("files").toArray();
+        const int files = std::max<int>(1, fileParts.size());
         if (state == QLatin1String("added")) {
             added += files;
             if (file.contains("note"))
@@ -306,21 +576,102 @@ void Incoming::finished(const QJsonObject &result) {
             duplicates += files;
             m_problems.append(tr("%1: already in %2").arg(name, m_place));
         } else {
-            m_failed += files;
             const QJsonObject error = file.value("error").toObject();
-            m_problems.append(QStringLiteral("%1: %2").arg(name, reason(error.value("code").toString(), error.value("message").toString())));
+            const QString errCode = error.value("code").toString();
+            if (isDeferrableError(errCode) && !active.source.isEmpty()) {
+                if (deferCode.isEmpty() || errCode == QLatin1String("needs_sign_in"))
+                    deferCode = errCode;
+                if (fileParts.isEmpty()) {
+                    if (!filePath.isEmpty() && !deferredSet.contains(filePath)) {
+                        deferredSet.insert(filePath);
+                        deferredOrder.append(filePath);
+                    }
+                } else {
+                    for (const QJsonValue &part : fileParts) {
+                        const QString p = part.toString();
+                        if (!p.isEmpty() && !deferredSet.contains(p)) {
+                            deferredSet.insert(p);
+                            deferredOrder.append(p);
+                        }
+                    }
+                }
+            } else {
+                m_failed += files;
+                m_problems.append(QStringLiteral("%1: %2").arg(name, reason(errCode, error.value("message").toString())));
+            }
         }
     }
+
+    const QSet<QString> ownedSet(active.cleanup.begin(), active.cleanup.end());
+    const QSet<QString> activePaths(active.paths.begin(), active.paths.end());
+    bool pendingChanged = false;
+
+    // Drop completed entries from m_pending and delete owned staged files that
+    // are no longer needed.
+    for (int i = 0; i < m_pending.size();) {
+        const PendingItem &item = m_pending[i];
+        if (item.source == active.source && activePaths.contains(item.path)) {
+            const bool stillDeferred = !QFileInfo(item.path).isDir() && deferredSet.contains(item.path);
+            if (!stillDeferred) {
+                if (item.owned)
+                    QFile::remove(item.path);
+                m_pending.removeAt(i);
+                pendingChanged = true;
+                continue;
+            }
+        }
+        ++i;
+    }
+    for (const QString &path : active.cleanup) {
+        if (!deferredSet.contains(path))
+            QFile::remove(path);
+    }
+
+    // Persist any files that hit needs_sign_in / unavailable mid-upload.
+    if (!deferredOrder.isEmpty()) {
+        for (const QString &path : deferredOrder) {
+            if (!QFileInfo::exists(path))
+                continue;
+            const bool owned = ownedSet.contains(path);
+            const QString savedPath = owned ? persistStaged(path) : path;
+            bool already = false;
+            for (const PendingItem &existing : std::as_const(m_pending)) {
+                if (existing.source == active.source && existing.path == savedPath) {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already) {
+                m_pending.append(PendingItem{active.source, active.place, savedPath, owned});
+                pendingChanged = true;
+            }
+        }
+    }
+    if (pendingChanged)
+        savePending();
+
     m_busy = false;
     m_progress = 1;
-    for (const QString &path : m_cleanup)
-        QFile::remove(path);
-    m_cleanup.clear();
-    m_status = added > 0 ? tr("Added %n file(s) to %1", "", added).arg(m_place)
-             : duplicates > 0 && m_failed == 0 ? tr("%1 has them already").arg(m_place)
-                                               : QString();
+    if (!deferredOrder.isEmpty()) {
+        m_status = deferredNote(active.source, active.place, deferCode);
+    } else {
+        m_status = added > 0 ? tr("Added %n file(s) to %1", "", added).arg(m_place)
+                 : duplicates > 0 && m_failed == 0 ? tr("%1 has them already").arg(m_place)
+                                                   : QString();
+    }
     m_fade.start();
     emit changed();
+
+    if (!deferredOrder.isEmpty() && !m_queue.isEmpty()) {
+        QList<Drop> remaining;
+        for (Drop &q : m_queue) {
+            if (q.source == active.source)
+                deferDrop(q, deferCode);
+            else
+                remaining.append(std::move(q));
+        }
+        m_queue = std::move(remaining);
+    }
     if (!m_queue.isEmpty()) {
         const QStringList before = m_problems;
         const int failed = m_failed;

@@ -10,5 +10,13 @@
   "Adding %n file(s) to %1…": { "one": "Adding %n file to %1…", "other": "Adding %n files to %1…" },
   "Added %n file(s) to %1": { "one": "Added %n file to %1", "other": "Added %n files to %1" },
   "Add %n file(s) to %1": { "one": "Add %n file to %1", "other": "Add %n files to %1" },
-  "%n file(s) not added": { "one": "%n file not added", "other": "%n files not added" }
+  "%n file(s) not added": { "one": "%n file not added", "other": "%n files not added" },
+  "Saved %n file(s) for %1 — will sync once signed in": {
+    "one": "Saved %n file for %1 — will sync once signed in",
+    "other": "Saved %n files for %1 — will sync once signed in"
+  },
+  "Saved %n file(s) for %1 — will sync once online": {
+    "one": "Saved %n file for %1 — will sync once online",
+    "other": "Saved %n files for %1 — will sync once online"
+  }
 }

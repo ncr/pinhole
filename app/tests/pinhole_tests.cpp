@@ -404,6 +404,13 @@ private slots:
     // not to one switched to meanwhile; a folder is not walked here.
     void aDropWaitingItsTurnGoesToTheSourceItWasDroppedOn() {
         QTemporaryDir dir;
+        const QByteArray stateBefore = qgetenv("XDG_STATE_HOME");
+        const auto restoreState = qScopeGuard([&] {
+            if (stateBefore.isNull()) qunsetenv("XDG_STATE_HOME");
+            else qputenv("XDG_STATE_HOME", stateBefore);
+            qunsetenv("PINHOLE_SOCKET");
+        });
+        qputenv("XDG_STATE_HOME", (dir.path() + "/state").toUtf8());
         FakeService fake;
         QVERIFY(fake.server.listen(dir.path() + "/s.sock"));
         qputenv("PINHOLE_SOCKET", (dir.path() + "/s.sock").toUtf8());
@@ -456,6 +463,13 @@ private slots:
     // own copies even when they also carry image data.
     void pastingAddsClipboardImagesAndFilesWithoutReAddingOwnCopies() {
         QTemporaryDir dir;
+        const QByteArray stateBefore = qgetenv("XDG_STATE_HOME");
+        const auto restoreState = qScopeGuard([&] {
+            if (stateBefore.isNull()) qunsetenv("XDG_STATE_HOME");
+            else qputenv("XDG_STATE_HOME", stateBefore);
+            qunsetenv("PINHOLE_SOCKET");
+        });
+        qputenv("XDG_STATE_HOME", (dir.path() + "/state").toUtf8());
         FakeService fake;
         QVERIFY(fake.server.listen(dir.path() + "/s.sock"));
         qputenv("PINHOLE_SOCKET", (dir.path() + "/s.sock").toUtf8());
@@ -548,8 +562,142 @@ private slots:
                    {"result", QJsonObject{{"files", QJsonArray{QJsonObject{{"file", photoPath}, {"state", "added"}}}}}}});
         QTRY_VERIFY(!incoming.busy());
         QVERIFY(QFileInfo::exists(photoPath));
+    }
 
-        qunsetenv("PINHOLE_SOCKET");
+    // Pasting (or dropping) while signed out persists the files across
+    // restarts and uploads them automatically once signed in again, both
+    // when health is already needs_sign_in and when add itself hits it.
+    void pastingWhileSignedOutPersistsAndSyncsOnceSignedIn() {
+        QTemporaryDir dir;
+        const QByteArray stateBefore = qgetenv("XDG_STATE_HOME");
+        const auto restoreState = qScopeGuard([&] {
+            if (stateBefore.isNull()) qunsetenv("XDG_STATE_HOME");
+            else qputenv("XDG_STATE_HOME", stateBefore);
+            qunsetenv("PINHOLE_SOCKET");
+        });
+        qputenv("XDG_STATE_HOME", (dir.path() + "/state").toUtf8());
+
+        FakeService fake;
+        QVERIFY(fake.server.listen(dir.path() + "/s.sock"));
+        qputenv("PINHOLE_SOCKET", (dir.path() + "/s.sock").toUtf8());
+        ServiceClient service(dir.path());
+        QTRY_VERIFY(fake.server.hasPendingConnections());
+        fake.peer = fake.server.nextPendingConnection();
+        fake.greet();
+        const QJsonObject icloud{{"event", "source"}, {"id", "icloud:alice@example.com"}, {"kind", "icloud"},
+                                 {"name", "Alice"}, {"accepts", QJsonArray{"jpg", "png"}}};
+        fake.send(icloud);
+        fake.send({{"event", "health"}, {"state", "needs_sign_in"}});
+        QTRY_COMPARE(service.source().value("id").toString(), QString("icloud:alice@example.com"));
+        QTRY_COMPARE(service.health(), QString("needs_sign_in"));
+
+        auto adds = [&] {
+            fake.read();
+            QList<QJsonObject> found;
+            for (const QJsonObject &line : std::as_const(fake.asked))
+                if (line.value("method").toString() == QLatin1String("add"))
+                    found.append(line);
+            return found;
+        };
+
+        QImage sample(4, 4, QImage::Format_ARGB32);
+        sample.fill(Qt::blue);
+        const QString photoPath = dir.path() + "/kept.jpg";
+        QVERIFY(sample.save(photoPath, "JPG"));
+
+        QString persistedPng;
+        {
+            Incoming incoming(&service);
+            QCOMPARE(incoming.pendingCount(), 0);
+
+            // Clipboard image pasted while signed out: staged in state dir, no error.
+            QMimeData imageMime;
+            imageMime.setImageData(sample);
+            QVERIFY(incoming.pasteMime(&imageMime));
+            QCOMPARE(incoming.pendingCount(), 1);
+            QCOMPARE(incoming.failed(), 0);
+            QVERIFY(incoming.problems().isEmpty());
+            QVERIFY(incoming.status().contains("will sync once signed in"));
+            QVERIFY(incoming.status().contains("iCloud"));
+            const QStringList staged = QDir(Incoming::pendingDir()).entryList({"*.png"}, QDir::Files);
+            QCOMPARE(staged.size(), 1);
+            persistedPng = Incoming::pendingDir() + "/" + staged.first();
+            QVERIFY(QFileInfo::exists(persistedPng));
+
+            // Local file pasted while signed out: queued without copying.
+            QMimeData fileMime;
+            fileMime.setUrls({QUrl::fromLocalFile(photoPath)});
+            QVERIFY(incoming.pasteMime(&fileMime));
+            QCOMPARE(incoming.pendingCount(), 2);
+            QCOMPARE(incoming.failed(), 0);
+            QTest::qWait(50);
+            QCOMPARE(adds().size(), 0);
+        }
+
+        // Destroying Incoming must keep the persisted file and queue for restart.
+        QVERIFY(QFileInfo::exists(persistedPng));
+        QVERIFY(QFileInfo::exists(Incoming::pendingDir() + "/queue.json"));
+
+        // Reconstruct Incoming while still signed out: still waits.
+        Incoming reopened(&service);
+        QCOMPARE(reopened.pendingCount(), 2);
+        QTest::qWait(50);
+        QCOMPARE(adds().size(), 0);
+
+        // User signs in: pinholed sends source + fine health -> auto-sync runs!
+        fake.send(icloud);
+        fake.send({{"event", "health"}, {"state", "fine"}});
+        QTRY_COMPARE(adds().size(), 1);
+        const QJsonObject firstAdd = adds().last().value("params").toObject();
+        QCOMPARE(firstAdd.value("source").toString(), QString("icloud:alice@example.com"));
+        QCOMPARE(firstAdd.value("files").toArray(), (QJsonArray{persistedPng, photoPath}));
+        fake.send({{"id", adds().last().value("id")}, {"ok", true},
+                   {"result", QJsonObject{{"files", QJsonArray{
+                       QJsonObject{{"file", persistedPng}, {"state", "added"}},
+                       QJsonObject{{"file", photoPath}, {"state", "added"}},
+                   }}}}});
+        QTRY_VERIFY(!reopened.busy());
+        QCOMPARE(reopened.pendingCount(), 0);
+        QCOMPARE(reopened.failed(), 0);
+        QCOMPARE(reopened.status(), QString("Added 2 file(s) to iCloud"));
+        QVERIFY(!QFileInfo::exists(persistedPng));
+        QVERIFY(!QFileInfo::exists(Incoming::pendingDir() + "/queue.json"));
+        // User's original local file must never be removed.
+        QVERIFY(QFileInfo::exists(photoPath));
+
+        // Stale "fine" health: add runs and returns needs_sign_in per file.
+        // The staged image must move to pendingDir() and sync once signed in.
+        QMimeData staleMime;
+        staleMime.setImageData(sample);
+        QVERIFY(reopened.pasteMime(&staleMime));
+        QTRY_COMPARE(adds().size(), 2);
+        const QString cachePng = adds().last().value("params").toObject().value("files").toArray().first().toString();
+        QVERIFY(QFileInfo::exists(cachePng));
+        fake.send({{"event", "health"}, {"state", "needs_sign_in"}});
+        fake.send({{"id", adds().last().value("id")}, {"ok", true},
+                   {"result", QJsonObject{{"files", QJsonArray{
+                       QJsonObject{{"file", cachePng}, {"state", "failed"},
+                                   {"error", QJsonObject{{"code", "needs_sign_in"}, {"message", "not signed in"}}}},
+                   }}}}});
+        QTRY_VERIFY(!reopened.busy());
+        QCOMPARE(reopened.pendingCount(), 1);
+        QCOMPARE(reopened.failed(), 0);
+        QVERIFY(reopened.problems().isEmpty());
+        QVERIFY(reopened.status().contains("will sync once signed in"));
+        QVERIFY(!QFileInfo::exists(cachePng));
+        const QStringList moved = QDir(Incoming::pendingDir()).entryList({"*.png"}, QDir::Files);
+        QCOMPARE(moved.size(), 1);
+        const QString movedPng = Incoming::pendingDir() + "/" + moved.first();
+
+        // Sign in again -> automatically flushed and cleaned up.
+        fake.send({{"event", "health"}, {"state", "fine"}});
+        QTRY_COMPARE(adds().size(), 3);
+        QCOMPARE(adds().last().value("params").toObject().value("files").toArray(), QJsonArray{movedPng});
+        fake.send({{"id", adds().last().value("id")}, {"ok", true},
+                   {"result", QJsonObject{{"files", QJsonArray{QJsonObject{{"file", movedPng}, {"state", "added"}}}}}}});
+        QTRY_VERIFY(!reopened.busy());
+        QCOMPARE(reopened.pendingCount(), 0);
+        QVERIFY(!QFileInfo::exists(movedPng));
     }
 
     // A service that takes the line and never says hello: what was asked

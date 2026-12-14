@@ -219,6 +219,20 @@
     "many": "Dodawanie %n plików do %1…",
     "other": "Dodawanie %n pliku do %1…"
   },
+  "Saved %n file(s) for %1 — will sync once signed in": {
+    "one": "Zapisano %n plik dla %1 — zsynchronizuje się po zalogowaniu",
+    "few": "Zapisano %n pliki dla %1 — zsynchronizują się po zalogowaniu",
+    "many": "Zapisano %n plików dla %1 — zsynchronizują się po zalogowaniu",
+    "other": "Zapisano %n pliku dla %1 — zsynchronizuje się po zalogowaniu"
+  },
+  "Saved for %1 — will sync once signed in": "Zapisano dla %1 — zsynchronizuje się po zalogowaniu",
+  "Saved %n file(s) for %1 — will sync once online": {
+    "one": "Zapisano %n plik dla %1 — zsynchronizuje się po powrocie sieci",
+    "few": "Zapisano %n pliki dla %1 — zsynchronizują się po powrocie sieci",
+    "many": "Zapisano %n plików dla %1 — zsynchronizują się po powrocie sieci",
+    "other": "Zapisano %n pliku dla %1 — zsynchronizuje się po powrocie sieci"
+  },
+  "Saved for %1 — will sync once online": "Zapisano dla %1 — zsynchronizuje się po powrocie sieci",
   "Advanced Data Protection keeps iCloud.com out of the library, so nothing can be added from here": "Zaawansowana ochrona danych nie wpuszcza iCloud.com do biblioteki, więc stąd nie da się nic dodać",
   "and %n more": {
     "one": "i jeszcze %n",

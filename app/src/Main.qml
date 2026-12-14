@@ -468,8 +468,9 @@ ApplicationWindow {
         id: addProgress
         objectName: "addProgress"
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: buildProgress.visible ? buildProgress.top : parent.bottom
-        anchors.bottomMargin: buildProgress.visible ? 8 : grid.selecting ? 72 : 24
+        anchors.bottom: buildProgress.visible ? buildProgress.top
+                        : healthNotice.visible ? healthNotice.top : parent.bottom
+        anchors.bottomMargin: buildProgress.visible || healthNotice.visible ? 8 : grid.selecting ? 72 : 24
     }
     Command {
         name: "add.dismiss"

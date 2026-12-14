@@ -30,6 +30,9 @@ class Incoming : public QObject {
     // they are only notes on files added).
     Q_PROPERTY(QString problemsTitle READ problemsTitle NOTIFY changed)
     Q_PROPERTY(int failed READ failed NOTIFY changed)
+    // Files saved for the shown source while signed out or offline, waiting
+    // to sync once it is reachable again.
+    Q_PROPERTY(int pendingCount READ pendingCount NOTIFY changed)
 public:
     explicit Incoming(ServiceClient *service, QObject *parent = nullptr);
     ~Incoming() override;
@@ -52,10 +55,12 @@ public:
     QStringList problems() const { return m_problems; }
     QString problemsTitle() const;
     int failed() const { return m_failed; }
+    int pendingCount() const;
 
     // A file Pinhole itself made to hand a photo over (a drag out of this
     // window or the bar's panel): the library has it already.
     static bool ownCopy(const QString &path);
+    static QString pendingDir();
 
     // What the source takes, by extension, as the service says.
     QStringList accepts() const;
@@ -75,11 +80,28 @@ private:
         QStringList paths;
         QString source, place;
         QStringList cleanup;
+        bool fromPending = false;
     };
+    // One file or folder persisted across sign-out/offline (and restarts)
+    // until the source is reachable again.
+    struct PendingItem {
+        QString source, place, path;
+        bool owned = false;
+    };
+    static QString pendingFile();
+    static bool isDeferrableHealth(const QString &health);
+    static bool isDeferrableError(const QString &code);
+    static QString persistStaged(const QString &path);
+    void loadPending();
+    void savePending() const;
+    void deferDrop(const Drop &drop, const QString &reasonCode);
+    QString deferredNote(const QString &source, const QString &placeName, const QString &reasonCode) const;
+    void scheduleFlush();
+    void flushPending();
     void enqueue(const Drop &drop);
     void start(const Drop &drop);
     void note(const QString &status);
-    QString stageImage(const QMimeData *mime, const QStringList &takes) const;
+    QString stageImage(const QMimeData *mime, const QStringList &takes, const QString &rootDir = {}) const;
 
     ServiceClient *m_service;
     bool m_busy = false;
@@ -89,11 +111,14 @@ private:
     int m_failed = 0;
     // Files dropped while others are being added, sent after them.
     QList<Drop> m_queue;
-    // Staged clipboard files of the active drop, removed when it finishes.
-    QStringList m_cleanup;
+    // The active drop being added now.
+    Drop m_active;
+    // Items saved on disk for sources that were signed out or offline.
+    QList<PendingItem> m_pending;
     // The drop being added: what its source is called, how many files it
     // has (a folder's once the service has counted them).
     QString m_place;
     int m_files = 0;
     QTimer m_fade;
+    QTimer m_flush;
 };
