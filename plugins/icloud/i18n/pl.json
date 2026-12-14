@@ -32,5 +32,17 @@
   "iCloud": "iCloud",
   "Your iCloud Photos as a source: signing in with your Apple ID or icloudpd's sign-in, the whole library at once, each photo fetched as you open it, and what you drop on the window uploaded.": "Twoje Zdjęcia iCloud jako źródło: logowanie przez Apple ID lub sesję icloudpd, cała biblioteka od razu, każde zdjęcie pobierane, gdy je otwierasz, a to, co upuścisz na okno, wysyłane do iCloud.",
   "Could not sign out: %1": "Nie udało się wylogować: %1",
-  "iCloud is turned off: turn it on in the side panel (Tab), under Plugins.": "iCloud jest wyłączony: włącz go w panelu bocznym (Tab), w części Wtyczki."
+  "iCloud is turned off: turn it on in the side panel (Tab), under Plugins.": "iCloud jest wyłączony: włącz go w panelu bocznym (Tab), w części Wtyczki.",
+  "%1 did not answer in time.": "%1 nie odpowiedział na czas.",
+  "Could not reach %1.": "Nie udało się połączyć z %1.",
+  "%1 opened. Copy the password and paste it here.": "Otwarto %1. Skopiuj hasło i wklej je tutaj.",
+  "No Apple or iCloud login found in %1.": "Nie znaleziono logowania Apple ani iCloud w %1.",
+  "Turn on CLI integration in 1Password settings, or sign in with op.": "Włącz integrację CLI w ustawieniach 1Password albo zaloguj się przez op.",
+  "Unlock %1 first, then try again.": "Najpierw odblokuj %1, a potem spróbuj ponownie.",
+  "That %1 login has no password.": "Ten wpis w %1 nie ma hasła.",
+  "Open %1": "Otwórz %1",
+  "Fill from %1": "Wypełnij z %1",
+  "Choose a login:": "Wybierz logowanie:",
+  "Waiting for %1…": "Czekam na %1…",
+  "Open 1Password": "Otwórz 1Password"
 }

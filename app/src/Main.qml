@@ -9,7 +9,7 @@ ApplicationWindow {
     width: 1400
     height: 900
     visible: true
-    title: "Pinhole"
+    title: coveringTitle !== "" ? coveringTitle + " — Pinhole" : "Pinhole"
     // Everything takes the Omarchy theme's colours (theme.*, colors.toml),
     // live: a light theme makes a light Pinhole. With the stage under it
     // (stage.h), the window has an alpha channel and draws its own
@@ -1123,6 +1123,7 @@ ApplicationWindow {
     readonly property var pluginHelp: pluginPlane?.pluginHelp ?? []
     readonly property var coverOrder: pluginPlane?.coverOrder ?? []
     readonly property string coveringPlugin: pluginPlane?.coveringPlugin ?? ""
+    readonly property string coveringTitle: pluginPlane?.coveringTitle ?? ""
     readonly property bool pluginCovering: pluginPlane?.pluginCovering ?? false
     readonly property int pluginsLoaded: pluginPlane?.pluginsLoaded ?? 0
     function pluginItem(id) { return pluginPlane.pluginItem(id) }
@@ -1787,14 +1788,15 @@ ApplicationWindow {
         touchpad: qsTr("Drag out with three fingers")
     }
     Command {
-        name: "gesture.drop"
+        name: "share.paste"
         text: qsTr("Add to the library")
         section: "share"
-        bound: false
-        keyHelp: false
-        noKeyboard: qsTr("Files come in by being dropped")
+        keys: ["Ctrl+V"]
+        keyLayer: "chrome"
+        usable: sources.known && !win.firstRun && !win.sourcesOff
         mouse: qsTr("Drop files on it")
         touchpad: qsTr("Drop files on it")
+        onTriggered: incoming.paste()
     }
     Command {
         name: "gesture.close"

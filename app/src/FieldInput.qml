@@ -41,6 +41,9 @@ Rectangle {
         selectedTextColor: theme.brightForeground
         echoMode: field.password ? TextInput.Password : TextInput.Normal
         passwordCharacter: "•"
+        inputMethodHints: field.password
+            ? (Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase)
+            : Qt.ImhNone
         readOnly: field.done
         activeFocusOnTab: !field.done
         Accessible.name: field.placeholder
@@ -53,6 +56,7 @@ Rectangle {
         Keys.onShortcutOverride: event => {
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
                     || (event.key === Qt.Key_Escape && input.text !== "" && !field.done)
+                    || (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier) && !field.done)
                     || ((event.modifiers & Qt.ControlModifier) && [Qt.Key_C, Qt.Key_X, Qt.Key_V, Qt.Key_A].includes(event.key))
                     // Its own undo while it has one; else Pinhole's (a step
                     // just taken from a card the field is on).

@@ -9,6 +9,9 @@ import Pinhole.Plugin
 // PluginView (Main.qml), which start()s it as it opens.
 Item {
     id: root
+    Accessible.role: Accessible.Dialog
+    Accessible.name: qsTr("Sign in to iCloud")
+    Accessible.ignored: !shown
     // Its PluginView.
     property var view
     readonly property bool shown: view ? view.shown : false
@@ -28,6 +31,20 @@ Item {
     property bool withPassword: false
     readonly property bool fromIcloudpd: !codeStage && !withPassword && icloudpdHas(account.text)
     readonly property bool ready: account.text.indexOf("@") > 0 && (fromIcloudpd || password.text !== "")
+
+    // Local password managers detected on this computer: [{ id, name, mode }].
+    property var managers: []
+    // Waiting on a password manager now: its name ("1Password", "Bitwarden").
+    property string fillingFrom: ""
+    readonly property bool filling: fillingFrom !== ""
+    // Quiet status from the password manager (not an Apple sign-in error).
+    property string passwordNote: ""
+    // Several Apple/iCloud logins found: the person picks one.
+    property var passwordChoices: []
+    property string passwordChoicesManager: ""
+    // Quick Access offered after an empty search in 1Password CLI.
+    property bool canOpenQuickAccess: false
+    readonly property bool showPasswordManagers: !codeStage && !fromIcloudpd && managers.length > 0
 
     // Whether icloudpd is signed in to this Apple ID here, so no password is
     // needed: its session files are named after the Apple ID with only
@@ -57,9 +74,163 @@ Item {
         root.stage = stage
         root.error = said(code || "")
     }
+    function clearPasswordManager() {
+        unlocking.cancel()
+        fillingFrom = ""
+        passwordNote = ""
+        passwordChoices = []
+        passwordChoicesManager = ""
+        canOpenQuickAccess = false
+    }
     function cancel() {
         asking.cancel()
+        detecting.cancel()
+        clearPasswordManager()
         settle("")
+    }
+    function back() {
+        if (filling || passwordChoices.length > 0) {
+            clearPasswordManager()
+            return true
+        }
+        return false
+    }
+    // Detecting local password managers when the dialog opens (never at launch).
+    Job {
+        id: detecting
+        onDone: result => {
+            if (Array.isArray(result.json))
+                root.managers = result.json
+        }
+        onFailed: () => {}
+    }
+    function detectManagers() {
+        if (!pinhole.has("pinhole-passwords")) {
+            managers = []
+            return
+        }
+        if (!pinhole.has("op") && !pinhole.has("1password") && !pinhole.exists("/opt/1Password/1password")
+                && !pinhole.has("rbw") && !pinhole.has("bw")) {
+            managers = []
+            return
+        }
+        detecting.start(() => pinhole.run("pinhole-passwords", ["detect"], { timeout: 5000 }))
+    }
+    // Asking a local password manager for an Apple ID / iCloud login.
+    Job {
+        id: unlocking
+        property var manager: null
+        onDone: result => {
+            const used = manager
+            root.fillingFrom = ""
+            root.applyPasswordManagerResult(used, result.json)
+        }
+        onFailed: error => {
+            const used = manager
+            root.fillingFrom = ""
+            if (error.code === "timeout" && used)
+                root.passwordNote = qsTr("%1 did not answer in time.").arg(used.name)
+            else if (used)
+                root.passwordNote = qsTr("Could not reach %1.").arg(used.name)
+        }
+    }
+    function managerById(id) {
+        return managers.find(m => m.id === id) ?? { id: id, name: id === "1password" ? "1Password" : "Bitwarden", mode: "fill" }
+    }
+    function applyPasswordManagerResult(manager, answer) {
+        const name = manager ? manager.name : "1Password"
+        if (!answer || typeof answer !== "object") {
+            passwordNote = qsTr("Could not reach %1.").arg(name)
+            return
+        }
+        switch (answer.state) {
+        case "filled":
+            if (answer.account && (root.appleId === "" || account.text.trim() === ""))
+                account.text = answer.account
+            password.text = answer.password || ""
+            withPassword = true
+            passwordNote = ""
+            passwordChoices = []
+            passwordChoicesManager = ""
+            canOpenQuickAccess = false
+            if (shown)
+                password.input.forceActiveFocus()
+            return
+        case "choose":
+            passwordChoices = Array.isArray(answer.items) ? answer.items.slice(0, 6) : []
+            passwordChoicesManager = manager ? manager.id : ""
+            canOpenQuickAccess = answer.can_open === true
+            passwordNote = ""
+            return
+        case "opened":
+            passwordNote = qsTr("%1 opened. Copy the password and paste it here.").arg(name)
+            passwordChoices = []
+            passwordChoicesManager = ""
+            canOpenQuickAccess = false
+            if (shown)
+                (account.text.trim() === "" ? account.input : password.input).forceActiveFocus()
+            return
+        case "empty":
+            passwordNote = qsTr("No Apple or iCloud login found in %1.").arg(name)
+            passwordChoices = []
+            passwordChoicesManager = ""
+            canOpenQuickAccess = answer.can_open === true
+            return
+        case "cancelled":
+            passwordNote = ""
+            if (shown)
+                (account.text.trim() === "" ? account.input : password.input).forceActiveFocus()
+            return
+        case "error":
+            passwordChoices = []
+            passwordChoicesManager = ""
+            canOpenQuickAccess = false
+            if (answer.code === "not_ready") {
+                passwordNote = manager && manager.id === "1password"
+                    ? qsTr("Turn on CLI integration in 1Password settings, or sign in with op.")
+                    : qsTr("Unlock %1 first, then try again.").arg(name)
+            } else if (answer.code === "no_password") {
+                passwordNote = qsTr("That %1 login has no password.").arg(name)
+            } else {
+                passwordNote = answer.message || qsTr("Could not reach %1.").arg(name)
+            }
+            return
+        }
+    }
+    function usePasswordManager(manager) {
+        if (!manager || busy || filling)
+            return
+        error = ""
+        clearPasswordManager()
+        unlocking.manager = manager
+        fillingFrom = manager.name
+        const args = manager.mode === "open"
+            ? ["open", manager.id]
+            : ["find", manager.id].concat(account.text.trim() !== "" ? ["--account", account.text.trim()] : [])
+        unlocking.start(() => pinhole.run("pinhole-passwords", args, { timeout: 95000 }))
+    }
+    function pickPasswordChoice(choice) {
+        if (!choice || busy || filling)
+            return
+        const manager = managerById(passwordChoicesManager)
+        clearPasswordManager()
+        unlocking.manager = manager
+        fillingFrom = manager.name
+        const args = ["get", manager.id, choice.id].concat(choice.vault ? ["--vault", choice.vault] : [])
+        unlocking.start(() => pinhole.run("pinhole-passwords", args, { timeout: 95000 }))
+    }
+    function openQuickAccess() {
+        if (busy || filling)
+            return
+        const manager = managerById("1password")
+        clearPasswordManager()
+        unlocking.manager = manager
+        fillingFrom = manager.name
+        unlocking.start(() => pinhole.run("pinhole-passwords", ["open", "1password"], { timeout: 15000 }))
+    }
+    function choiceLabel(choice) {
+        const title = choice.title || qsTr("Apple ID")
+        return choice.account ? title + " · " + choice.account : title
     }
     // Apple asked: only the last request's answer is waited for (not one
     // closed meanwhile, or asked again).
@@ -108,6 +279,7 @@ Item {
         cancel()
         // Whether icloudpd is signed in here, afresh.
         pinhole.sources.discover()
+        detectManagers()
         codeStage = false
         withPassword = false
         account.text = appleId
@@ -121,6 +293,7 @@ Item {
     onShownChanged: if (!shown) {
         cancel()
         appleId = ""
+        password.text = ""
         // Its fields let go of the keys: one hidden with them would
         // take Pinhole's (each a shortcut a field takes first).
         for (const field of [account.input, password.input, code])
@@ -128,12 +301,13 @@ Item {
     }
 
     function submit() {
-        if (busy)
+        if (busy || filling)
             return
         if (codeStage) {
             if (code.text.length === 6)
                 submitCode(account.text, code.text)
         } else if (ready) {
+            clearPasswordManager()
             signIn(account.text, fromIcloudpd ? "" : password.text)
         } else if (account.input.activeFocus && account.text !== "") {
             // Enter after the Apple ID: on to the password.
@@ -186,6 +360,14 @@ Item {
         bound: false
     }
     Command {
+        id: fillPasswordAction
+        name: "signIn.passwordManager"
+        keys: ["Ctrl+P"]
+        keyLayer: "plugin"
+        usable: root.shown && root.showPasswordManagers && !root.busy && !root.filling
+        onTriggered: if (root.managers.length > 0) root.usePasswordManager(root.managers[0])
+    }
+    Command {
         id: newCodeAction
         name: "signIn.newCode"
         keys: ["Ctrl+R"]
@@ -229,6 +411,7 @@ Item {
                     y: centredIn(parent.height)
                     text: qsTr("Sign in to iCloud")
                     color: theme.accent
+                    Accessible.role: Accessible.Heading
                 }
                 ShellButton {
                     id: close
@@ -256,6 +439,50 @@ Item {
                     password: true
                     done: root.codeStage
                     onAccepted: root.submit()
+                }
+                Flow {
+                    objectName: "passwordManagers"
+                    visible: root.showPasswordManagers
+                    width: parent.width
+                    spacing: 8
+                    Repeater {
+                        model: root.managers
+                        delegate: ShellButton {
+                            required property var modelData
+                            required property int index
+                            objectName: "passwordManager_" + modelData.id
+                            flat: true
+                            usable: !root.busy && !root.filling
+                            text: modelData.mode === "open"
+                                ? qsTr("Open %1").arg(modelData.name)
+                                : qsTr("Fill from %1").arg(modelData.name)
+                            action: index === 0 ? fillPasswordAction : null
+                            onTriggered: if (index > 0) root.usePasswordManager(modelData)
+                        }
+                    }
+                }
+                Column {
+                    objectName: "passwordChoices"
+                    visible: root.passwordChoices.length > 0 && !root.codeStage && !root.busy && !root.filling
+                    width: parent.width
+                    spacing: 4
+                    UiText {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        color: theme.darkForeground
+                        text: qsTr("Choose a login:")
+                    }
+                    Repeater {
+                        model: root.passwordChoices
+                        delegate: ShellButton {
+                            required property var modelData
+                            required property int index
+                            objectName: "passwordChoice_" + index
+                            flat: true
+                            text: root.choiceLabel(modelData)
+                            onTriggered: root.pickPasswordChoice(modelData)
+                        }
+                    }
                 }
                 UiText {
                     visible: root.fromIcloudpd
@@ -340,13 +567,29 @@ Item {
             }
 
             Row {
-                visible: root.busy
+                visible: root.busy || root.filling
                 spacing: theme.fontSize
-                Spinner { busy: root.busy; delay: 0 }
+                Spinner { busy: root.busy || root.filling; delay: 0 }
                 UiText {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("Asking Apple…")
+                    text: root.filling ? qsTr("Waiting for %1…").arg(root.fillingFrom) : qsTr("Asking Apple…")
                 }
+            }
+
+            UiText {
+                objectName: "passwordNote"
+                visible: root.passwordNote !== "" && !root.busy && !root.filling
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: theme.darkForeground
+                text: root.passwordNote
+            }
+            ShellButton {
+                objectName: "openQuickAccess"
+                visible: root.canOpenQuickAccess && !root.codeStage && !root.busy && !root.filling
+                flat: true
+                text: qsTr("Open 1Password")
+                onTriggered: root.openQuickAccess()
             }
 
             UiText {

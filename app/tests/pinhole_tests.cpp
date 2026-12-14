@@ -451,6 +451,107 @@ private slots:
         qunsetenv("PINHOLE_SOCKET");
     }
 
+    // Ctrl+V pastes clipboard images and local photo files into the shown
+    // source, removes staged image files once added, and ignores Pinhole's
+    // own copies even when they also carry image data.
+    void pastingAddsClipboardImagesAndFilesWithoutReAddingOwnCopies() {
+        QTemporaryDir dir;
+        FakeService fake;
+        QVERIFY(fake.server.listen(dir.path() + "/s.sock"));
+        qputenv("PINHOLE_SOCKET", (dir.path() + "/s.sock").toUtf8());
+        ServiceClient service(dir.path());
+        QTRY_VERIFY(fake.server.hasPendingConnections());
+        fake.peer = fake.server.nextPendingConnection();
+        fake.greet();
+        fake.send({{"event", "source"}, {"id", "folder:/local"}, {"kind", "folder"}, {"name", "Local"},
+                   {"accepts", QJsonArray{"jpg", "png"}}});
+        QTRY_COMPARE(service.source().value("id").toString(), QString("folder:/local"));
+
+        Incoming incoming(&service);
+        auto adds = [&] {
+            fake.read();
+            QList<QJsonObject> found;
+            for (const QJsonObject &line : std::as_const(fake.asked))
+                if (line.value("method").toString() == QLatin1String("add"))
+                    found.append(line);
+            return found;
+        };
+
+        // Text alone: nothing added.
+        QMimeData textOnly;
+        textOnly.setText("hello");
+        QVERIFY(!incoming.pasteMime(&textOnly));
+        QCOMPARE(incoming.status(), QString("No photo on the clipboard"));
+
+        // Pinhole's own copy (staging URL + PNG image): never re-added.
+        QImage sample(4, 4, QImage::Format_ARGB32);
+        sample.fill(Qt::red);
+        QByteArray pngBytes;
+        {
+            QBuffer buf(&pngBytes);
+            buf.open(QIODevice::WriteOnly);
+            QVERIFY(sample.save(&buf, "PNG"));
+        }
+        QByteArray jpgBytes;
+        {
+            QBuffer buf(&jpgBytes);
+            buf.open(QIODevice::WriteOnly);
+            QVERIFY(sample.save(&buf, "JPG"));
+        }
+        const QString ownFile = Outgoing::stagingFolder() + "/123/IMG_1.jpg";
+        std::unique_ptr<QMimeData> own(Outgoing::clipboardData({ownFile}, {pngBytes, jpgBytes, {}}));
+        QVERIFY(!incoming.pasteMime(own.get()));
+        QCOMPARE(incoming.status(), QString("Local has them already"));
+
+        // A pasted QImage stages a PNG and deletes it once the service finishes.
+        QMimeData imageMime;
+        imageMime.setImageData(sample);
+        QVERIFY(incoming.pasteMime(&imageMime));
+        QTRY_COMPARE(adds().size(), 1);
+        const QString stagedPng = adds().last().value("params").toObject().value("files").toArray().first().toString();
+        QVERIFY(stagedPng.endsWith(".png"));
+        QVERIFY(QFileInfo::exists(stagedPng));
+        fake.send({{"id", adds().last().value("id")}, {"ok", true},
+                   {"result", QJsonObject{{"files", QJsonArray{QJsonObject{{"file", stagedPng}, {"state", "added"}}}}}}});
+        QTRY_VERIFY(!incoming.busy());
+        QVERIFY(!QFileInfo::exists(stagedPng));
+
+        // When both JPEG and PNG bytes are offered, original JPEG bytes win.
+        QMimeData jpegAndPng;
+        jpegAndPng.setData("image/jpeg", jpgBytes);
+        jpegAndPng.setData("image/png", pngBytes);
+        QVERIFY(incoming.pasteMime(&jpegAndPng));
+        QTRY_COMPARE(adds().size(), 2);
+        const QString stagedJpg = adds().last().value("params").toObject().value("files").toArray().first().toString();
+        QVERIFY(stagedJpg.endsWith(".jpg"));
+        QFile readBack(stagedJpg);
+        QVERIFY(readBack.open(QIODevice::ReadOnly));
+        QCOMPARE(readBack.readAll(), jpgBytes);
+        readBack.close();
+        fake.send({{"id", adds().last().value("id")}, {"ok", true},
+                   {"result", QJsonObject{{"files", QJsonArray{QJsonObject{{"file", stagedJpg}, {"state", "added"}}}}}}});
+        QTRY_VERIFY(!incoming.busy());
+        QVERIFY(!QFileInfo::exists(stagedJpg));
+
+        // Local photo file URL: passed straight through without copying.
+        const QString photoPath = dir.path() + "/pasted.jpg";
+        QFile photo(photoPath);
+        QVERIFY(photo.open(QIODevice::WriteOnly));
+        photo.write(jpgBytes);
+        photo.close();
+        QMimeData fileMime;
+        fileMime.setUrls({QUrl::fromLocalFile(photoPath)});
+        QVERIFY(incoming.pasteMime(&fileMime));
+        QTRY_COMPARE(adds().size(), 3);
+        QCOMPARE(adds().last().value("params").toObject().value("files").toArray(), QJsonArray{photoPath});
+        fake.send({{"id", adds().last().value("id")}, {"ok", true},
+                   {"result", QJsonObject{{"files", QJsonArray{QJsonObject{{"file", photoPath}, {"state", "added"}}}}}}});
+        QTRY_VERIFY(!incoming.busy());
+        QVERIFY(QFileInfo::exists(photoPath));
+
+        qunsetenv("PINHOLE_SOCKET");
+    }
+
     // A service that takes the line and never says hello: what was asked
     // is told it failed, not left waiting.
     void aServiceThatNeverSaysHelloFailsWhatWaits() {
@@ -5733,10 +5834,24 @@ private slots:
 
         // Signing in, over the window.
         QVERIFY(!plugin->property("covering").toBool());
+        QCOMPARE(plugin->property("windowTitle").toString(), QString());
         bench.js("kind.signIn({ account: 'me@example.com' })");
         QVERIFY(plugin->property("covering").toBool());
+        QCOMPARE(plugin->property("windowTitle").toString(), QString("Sign in to iCloud"));
         bench.js("panel = plugin.signInPanel");
         QCOMPARE(bench.js("panel.appleId").toString(), QString("me@example.com"));
+        // Password manager answers fill the fields, offer choices or note an opened app.
+        bench.js("panel.applyPasswordManagerResult({ id: '1password', name: '1Password', mode: 'fill' }, "
+                 "{ state: 'choose', items: [{ id: 'a1', title: 'Apple ID', account: 'me@example.com' }, "
+                 "{ id: 'a2', title: 'iCloud', account: 'other@example.com' }], can_open: true })");
+        QCOMPARE(bench.js("panel.passwordChoices.length").toInt(), 2);
+        QVERIFY(bench.js("panel.canOpenQuickAccess").toBool());
+        QVERIFY(bench.js("panel.back()").toBool());
+        QCOMPARE(bench.js("panel.passwordChoices.length").toInt(), 0);
+        bench.js("panel.applyPasswordManagerResult({ id: '1password', name: '1Password', mode: 'fill' }, "
+                 "{ state: 'filled', account: 'other@example.com', password: 'from-1password' })");
+        QVERIFY(bench.js("panel.ready && panel.withPassword").toBool());
+        bench.js("panel.withPassword = false");
         // icloudpd's session for this one: no password needed.
         QVERIFY(bench.js("panel.icloudpdHas('me@example.com') && !panel.icloudpdHas('you@example.com')").toBool());
         bench.js("panel.signIn('me@example.com ', 'secret')");
@@ -5768,6 +5883,7 @@ private slots:
                                      "icloud:me@example.com"));
         bench.fake.send({{"id", askedFor(bench.fake, "submit_code")[1].value("id")}, {"ok", true}, {"result", QJsonObject{{"state", "signed_in"}}}});
         QTRY_VERIFY(!plugin->property("covering").toBool());
+        QCOMPARE(plugin->property("windowTitle").toString(), QString());
         QCOMPARE(switched.size(), 1);
         // Closed while Apple is asked: its answer is not waited for.
         bench.js("kind.signIn({}); panel.signIn('me@example.com', 'secret'); plugin.closeSignIn()");

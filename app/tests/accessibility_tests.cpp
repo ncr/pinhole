@@ -199,6 +199,11 @@ private slots:
         QCOMPARE(editable->role(), QAccessible::EditableText);
         QCOMPARE(editable->text(QAccessible::Name), QString("Find photos"));
         auto *password = f.item("password")->property("input").value<QQuickItem *>(); QVERIFY(password);
+        const auto hints = static_cast<Qt::InputMethodHints>(password->property("inputMethodHints").toInt());
+        QVERIFY(hints.testFlag(Qt::ImhHiddenText));
+        QVERIFY(hints.testFlag(Qt::ImhSensitiveData));
+        QVERIFY(hints.testFlag(Qt::ImhNoPredictiveText));
+        QVERIFY(hints.testFlag(Qt::ImhNoAutoUppercase));
         auto *protectedField = QAccessible::queryAccessibleInterface(password); QVERIFY(protectedField);
         QVERIFY(protectedField->state().passwordEdit);
         QVERIFY(!protectedField->text(QAccessible::Value).contains("private-value"));

@@ -21,6 +21,7 @@ Properties:
 - `var viewStack`: Its PluginViews open, the last opened last (they keep it), and how many.
 - `int openViews` (readonly)
 - `bool coveringAway` (readonly): The last of them opened over a photo it opened to come back from (pinhole.away): it covers that photo meanwhile, as People's W does.
+- `string windowTitle` (readonly): The window's title while this plugin covers it: the top open PluginView's title, if it has one.
 - `var help`: Its keys, as the help (?) lists them: [["G", "Series"], ...].
 - `var stacks`: Photos shown in the grid as one card, each a list of library positions: the card stands where the first is and shows it, with the mark for several photos. Opening it opens that photo.
 - `var hidden`: Photos not shown in the grid at all, library positions: no cell, out of any stack, and passed over by the viewer's ← and → and its strip.
@@ -513,6 +514,7 @@ Properties:
 - `bool shown` (readonly): Open now.
 - `string toggleKey`: The key that opens it (its action's), which closes it too, beside Esc.
 - `string closeText`: Esc's words in the help, none by default (the action that opens it is listed); `closeCommand.mouse` and `.touchpad` say how else it closes ("Click"), as a Command's.
+- `string title`: What the window's title says while this view is on top ("Sign in to iCloud" -> "Sign in to iCloud — Pinhole"); none keeps "Pinhole".
 - `Item item` (readonly): What `source` or `content` made; null before it first opens.
 - `alias closeCommand` (readonly): Its Esc: what a PanelHeader's ✕ presses.
 - `Item plugin` (readonly): The plugin's root and what Pinhole gives it.

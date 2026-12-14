@@ -51,6 +51,9 @@ Item {
     // is listed); `closeCommand.mouse` and `.touchpad` say how else it
     // closes ("Click"), as a Command's.
     property string closeText
+    // What the window's title says while this view is on top ("Sign in to
+    // iCloud" -> "Sign in to iCloud — Pinhole"); none keeps "Pinhole".
+    property string title
     // What `source` or `content` made; null before it first opens.
     readonly property Item item: loader.item
     // Its Esc: what a PanelHeader's ✕ presses.

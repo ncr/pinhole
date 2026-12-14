@@ -51,6 +51,8 @@ Item {
                 // gathered with the rest.
                 plugins.setMarks(modelData, item.marks || [])
                 root.collectPlugins([modelData], [modelData])
+                if (root.coveringPlugin === modelData)
+                    root.syncCoveringTitle()
             }
             onStatusChanged: {
                 // What kept it from loading, said under it in the side
@@ -67,6 +69,7 @@ Item {
                 ignoreUnknownSignals: true
                 function onCoveringChanged() { root.collectPlugins() }
                 function onCoveringAwayChanged() { root.collectPlugins() }
+                function onWindowTitleChanged() { root.syncCoveringTitle() }
                 function onActionsChanged() { root.collectPlugins() }
                 function onHelpChanged() { root.collectPlugins() }
                 function onViewerLayerChanged() { root.collectPlugins() }
@@ -121,6 +124,13 @@ Item {
     property var coverOrder: []
     readonly property string coveringPlugin: coverOrder.length > 0 ? coverOrder[coverOrder.length - 1] : ""
     readonly property bool pluginCovering: coveringPlugin !== ""
+    property string coveringTitle: ""
+    function syncCoveringTitle() {
+        const item = coveringPlugin !== "" ? pluginItem(coveringPlugin) : null
+        const next = item && item.windowTitle ? String(item.windowTitle) : ""
+        if (next !== coveringTitle)
+            coveringTitle = next
+    }
     Binding { target: plugins; property: "covering"; value: root.coverOrder }
     // Those covering now, and the order: those still covering in the order
     // they came, then any new.
@@ -137,13 +147,16 @@ Item {
     // The plugin over the photos has the keys: what it shows, unless it gave
     // them to something of its own first (a field, a list), else its root,
     // so the keys never stay with the grid beneath it.
-    onCoveringPluginChanged: if (coveringPlugin !== "") Qt.callLater(() => {
-        const item = pluginItem(coveringPlugin)
-        if (!item || !item.Window.window) return
-        for (let at = item.Window.window.activeFocusItem; at; at = at.parent)
-            if (at === item) return
-        item.forceActiveFocus()
-    })
+    onCoveringPluginChanged: {
+        syncCoveringTitle()
+        if (coveringPlugin !== "") Qt.callLater(() => {
+            const item = pluginItem(coveringPlugin)
+            if (!item || !item.Window.window) return
+            for (let at = item.Window.window.activeFocusItem; at; at = at.parent)
+                if (at === item) return
+            item.forceActiveFocus()
+        })
+    }
     property int pluginsLoaded: 0
     function pluginItem(id) {
         for (let i = 0; i < pluginLayer.count; ++i) {

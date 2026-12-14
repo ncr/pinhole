@@ -7,6 +7,7 @@
 #include <QUrl>
 #include <QVariantMap>
 
+class QMimeData;
 class ServiceClient;
 
 // Photos and videos dropped on the window, added to the library of the
@@ -31,6 +32,7 @@ class Incoming : public QObject {
     Q_PROPERTY(int failed READ failed NOTIFY changed)
 public:
     explicit Incoming(ServiceClient *service, QObject *parent = nullptr);
+    ~Incoming() override;
 
     // What a drop of these would take: `files` on this computer of a kind
     // the source takes, and `folders` (looked into only when dropped: a
@@ -39,6 +41,9 @@ public:
     Q_INVOKABLE QVariantMap wanted(const QList<QUrl> &urls) const;
     // Add them, after anything still being added.
     Q_INVOKABLE void add(const QList<QUrl> &urls);
+    // Paste photos, videos or files from the clipboard into the source shown.
+    Q_INVOKABLE bool paste();
+    bool pasteMime(const QMimeData *mime);
     Q_INVOKABLE void dismiss();
 
     bool busy() const { return m_busy; }
@@ -64,12 +69,17 @@ private:
     void heard(const QString &name, const QJsonObject &details);
     void finished(const QJsonObject &result);
     QString place() const;
-    // Files dropped, with the source shown then (its id, what to call it).
+    // Files dropped or pasted, with the source shown then (its id, what to
+    // call it), and any staged clipboard files to remove once finished.
     struct Drop {
         QStringList paths;
         QString source, place;
+        QStringList cleanup;
     };
+    void enqueue(const Drop &drop);
     void start(const Drop &drop);
+    void note(const QString &status);
+    QString stageImage(const QMimeData *mime, const QStringList &takes) const;
 
     ServiceClient *m_service;
     bool m_busy = false;
@@ -79,6 +89,8 @@ private:
     int m_failed = 0;
     // Files dropped while others are being added, sent after them.
     QList<Drop> m_queue;
+    // Staged clipboard files of the active drop, removed when it finishes.
+    QStringList m_cleanup;
     // The drop being added: what its source is called, how many files it
     // has (a folder's once the service has counted them).
     QString m_place;

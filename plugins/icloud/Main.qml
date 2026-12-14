@@ -60,5 +60,5 @@ PinholePlugin {
 
     // Made the first time it opens: not as the plugin loads, before the
     // first frame.
-    PluginView { id: signIn; source: "ICloudSignIn.qml" }
+    PluginView { id: signIn; source: "ICloudSignIn.qml"; title: qsTr("Sign in to iCloud") }
 }

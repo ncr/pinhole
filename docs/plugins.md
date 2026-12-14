@@ -94,7 +94,8 @@ of each is in [the kit, member by member](plugin-kit.md)
   view stays open. A plugin's views open at once (a studio over its
   editor) stack: only the last opened has its keys (`onTop`), and Esc
   closes it alone. Its `toggleKey` does as Esc does. `make()` makes what
-  it shows without opening it, and gives it. `closeText` puts Esc in the
+  it shows without opening it, and gives it. `title` sets the window's
+  title while it is on top (`"<title> — Pinhole"`). `closeText` puts Esc in the
   help with those words (none by default: the action that opens it is
   listed); `closeCommand.mouse` and `.touchpad` say how else it closes.
 - `Job`: one thing asked at a time, the latest winning. It
