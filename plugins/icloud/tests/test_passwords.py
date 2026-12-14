@@ -179,7 +179,7 @@ else:
                     break
                 import time
                 time.sleep(0.02)
-            self.assertEqual(marker.read_text(), "--quick-access")
+            self.assertEqual(marker.read_text(), "--show")
 
     def test_rbw_find_and_get(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -224,6 +224,47 @@ if sys.argv[1:3] == ["list", "items"]:
                 data,
                 {"state": "filled", "account": "bw@example.com", "password": "bw-pw", "title": "Cloud"},
             )
+
+    def test_dead_session_leader_reexecs_in_live_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_executable(
+                tmp,
+                "op",
+                """
+import json, os, sys
+sid = os.getsid(0)
+assert sid != os.getpid(), "op must not be its own session leader"
+assert os.path.exists(f"/proc/{sid}/exe"), "session leader must be alive"
+if sys.argv[1:3] == ["account", "list"]:
+    print(json.dumps([{"account_uuid": "A1", "email": "me@example.com"}]))
+elif sys.argv[1:3] == ["item", "list"]:
+    print(json.dumps([{"id": "i1", "title": "iCloud", "urls": [{"href": "https://icloud.com"}], "additional_information": "me@example.com"}]))
+elif sys.argv[1:3] == ["item", "get"]:
+    print(json.dumps({"id": "i1", "title": "iCloud", "fields": [{"purpose": "USERNAME", "value": "me@example.com"}, {"purpose": "PASSWORD", "value": "ok-pw"}]}))
+""",
+            )
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.setsid()
+                pid2 = os.fork()
+                if pid2 == 0:
+                    os.close(r)
+                    import time
+                    time.sleep(0.05)
+                    env = {"PATH": str(tmp), "PINHOLE_1PASSWORD_OPT_PATH": ""}
+                    p = subprocess.run([sys.executable, str(SCRIPT), "find", "1password"], env=env, capture_output=True, text=True)
+                    os.write(w, p.stdout.encode())
+                    os.close(w)
+                    os._exit(p.returncode)
+                os._exit(0)
+            os.close(w)
+            os.waitpid(pid, 0)
+            raw = os.read(r, 8192).decode()
+            os.close(r)
+            data = json.loads(raw)
+            self.assertEqual(data["state"], "filled")
+            self.assertEqual(data["password"], "ok-pw")
 
 
 if __name__ == "__main__":
