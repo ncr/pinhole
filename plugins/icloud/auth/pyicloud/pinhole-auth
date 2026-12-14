@@ -82,14 +82,39 @@ class Provider:
         os.chmod(tmp, 0o600)
         tmp.replace(self.account_file)
 
-    def session_token(self, apple_id):
+    def session_path(self, apple_id):
         # pyicloud's session file, named after the Apple ID with everything
         # but word characters removed.
-        path = self.cookie_dir / (re.sub(r"\W", "", apple_id) + ".session")
+        return self.cookie_dir / (re.sub(r"\W", "", apple_id) + ".session")
+
+    def session_token(self, apple_id):
         try:
-            return json.loads(path.read_text()).get("session_token")
+            return json.loads(self.session_path(apple_id).read_text()).get("session_token")
         except (FileNotFoundError, json.JSONDecodeError, AttributeError):
             return None
+
+    def clear_session_token(self, apple_id):
+        """Drop a rejected session from pyicloud's session file while keeping
+        client_id and trust_token, so later checks see we are signed out
+        without hammering Apple with a dead token (which triggers 503)."""
+        path = self.session_path(apple_id)
+        try:
+            data = json.loads(path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        changed = False
+        for key in ("session_token", "scnt", "session_id"):
+            if key in data:
+                data.pop(key, None)
+                changed = True
+        if not changed:
+            return
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
 
     def connect(self, apple_id, password=None, again=True):
         # No session token kept and no password (signed out): nothing to
@@ -97,6 +122,10 @@ class Provider:
         # sign-in.
         if password is None and not self.session_token(apple_id):
             raise ProviderError("needs_sign_in", "Signed out: no session is kept")
+        # Signing in with a password: drop any expired session token/scnt first
+        # so pyicloud does not fire a doomed /validate (421) right before SRP.
+        if password is not None:
+            self.clear_session_token(apple_id)
         # The constructor signs in by itself: the stored session token first,
         # the password only when that fails. Calling authenticate() again
         # would be a second sign-in in a row, which Apple answers with 503.
@@ -116,6 +145,7 @@ class Provider:
             if what.startswith("Invalid email/password") and 400 <= status < 500:
                 raise ProviderError("wrong_password", "Apple refused the Apple ID or password")
             if password is None:
+                self.clear_session_token(apple_id)
                 raise ProviderError("needs_sign_in", f"Apple did not accept the session: {what}")
             if again:
                 time.sleep(2)
@@ -132,11 +162,15 @@ class Provider:
         except PyiCloudConnectionErrorException:
             raise ProviderError("unavailable", "Could not reach iCloud")
         except PyiCloudException as e:
+            if password is None and str(getattr(e, "code", "")) in ("401", "403", "421"):
+                self.clear_session_token(apple_id)
             raise ProviderError("needs_sign_in", f"Apple did not accept the session: {e}")
         # Without a password a rejected token leaves the service half-built,
         # with no account data at all.
         data = getattr(api, "data", None)
         if not data or "webservices" not in data:
+            if password is None:
+                self.clear_session_token(apple_id)
             raise ProviderError("needs_sign_in", "The stored session is no longer valid")
         return api
 

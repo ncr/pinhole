@@ -2053,30 +2053,33 @@ fn download(shared: &Shared, job: &Job) -> std::result::Result<(), FetchError> {
 fn sync_loop(shared: Arc<Shared>, wake: mpsc::Receiver<()>) {
     loop {
         follow_settings(&shared);
-        // Windows say it is being looked at now.
-        shared.rounds.lock().unwrap().next = None;
-        shared.broadcast(shared.rounds_event());
-        let (source, shown) = (shared.source(), shared.shown.load(Ordering::SeqCst));
-        // A round that panics (a bug in a source, bad data it trips on) is
-        // a round that failed, not the end of every round after it.
-        match catch_unwind(AssertUnwindSafe(|| sync_round(&shared))) {
-            Ok(Ok(())) => {
-                shared.set_health(Health::Fine);
-                // Not a round given up as another source was shown.
-                if shared.shown.load(Ordering::SeqCst) == shown {
-                    shared.rounds.lock().unwrap().last.insert(source.id(), SystemTime::now());
+        if *shared.health.lock().unwrap() != Health::NeedsSignIn {
+            // Windows say it is being looked at now.
+            shared.rounds.lock().unwrap().next = None;
+            shared.broadcast(shared.rounds_event());
+            let (source, shown) = (shared.source(), shared.shown.load(Ordering::SeqCst));
+            // A round that panics (a bug in a source, bad data it trips on) is
+            // a round that failed, not the end of every round after it.
+            match catch_unwind(AssertUnwindSafe(|| sync_round(&shared))) {
+                Ok(Ok(())) => {
+                    shared.set_health(Health::Fine);
+                    // Not a round given up as another source was shown.
+                    if shared.shown.load(Ordering::SeqCst) == shown {
+                        shared.rounds.lock().unwrap().last.insert(source.id(), SystemTime::now());
+                    }
                 }
+                Ok(Err(e)) => {
+                    eprintln!("pinholed: sync: {e:#}");
+                    shared.failed(&e);
+                }
+                Err(panic) => panicked(&shared, &*source, shown, &*panic),
             }
-            Ok(Err(e)) => {
-                eprintln!("pinholed: sync: {e:#}");
-                shared.failed(&e);
-            }
-            Err(panic) => panicked(&shared, &*source, shown, &*panic),
         }
         // Until the next round, or a window asking for one now.
         let every = shared.config.sync_every.map_or_else(|| shared.source().rounds_every(), Duration::from_secs);
         let every = every.max(Duration::from_secs(5));
-        shared.rounds.lock().unwrap().next = Some(SystemTime::now() + every);
+        shared.rounds.lock().unwrap().next =
+            (*shared.health.lock().unwrap() != Health::NeedsSignIn).then(|| SystemTime::now() + every);
         shared.broadcast(shared.rounds_event());
         match wake.recv_timeout(every) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -2113,6 +2116,9 @@ fn carry_loop(shared: Arc<Shared>, wake: mpsc::Receiver<()>) {
             Ok(()) => asked = true,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if *shared.health.lock().unwrap() == Health::NeedsSignIn {
+            continue;
         }
         // The source and its library as one pair: they change together
         // (switch), and one's files must never go to the other's carrier.
@@ -2159,6 +2165,9 @@ fn carry_loop(shared: Arc<Shared>, wake: mpsc::Receiver<()>) {
             }
             Ok(Err(e)) => {
                 eprintln!("pinholed: synced: {e:#}");
+                if source.health(&e) == Health::NeedsSignIn {
+                    shared.set_health(Health::NeedsSignIn);
+                }
                 *shared.carried.lock().unwrap() = json!({"at": millis(SystemTime::now()), "error": format!("{e:#}")});
             }
             Err(panic) => eprintln!("pinholed: synced: carrying panicked ({})", panic_message(&*panic)),

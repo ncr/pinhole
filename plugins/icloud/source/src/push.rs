@@ -45,19 +45,33 @@ const P256_P: [u8; 32] = [
 
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
+/// Whether a failure means the session itself needs the user to sign in
+/// again: retrying in the background cannot fix it and only spams Apple.
+fn needs_sign_in(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::auth::ProviderError>()
+        .is_some_and(|p| matches!(p.code.as_str(), "needs_sign_in" | "needs_code" | "wrong_code"))
+}
+
 /// Listen for the Apple ID's photo changes until `stop` is set, telling
 /// `tell` of each and of whether it is listening. Signs in through the
-/// provider by itself; on any failure it says it is not listening, waits
-/// (longer each time) and tries again.
+/// provider by itself; on a transient failure it says it is not listening,
+/// waits (longer each time) and tries again. When the session needs signing
+/// in again it stops until a fresh watch is started after sign-in.
 pub fn listen(provider: PathBuf, account: String, tell: Box<dyn Fn(Heard) + Send + Sync>, stop: Arc<AtomicBool>) {
     let mut wait = RETRY_FIRST;
     while !stop.load(Ordering::Relaxed) {
         let started = Instant::now();
         match connection(&provider, &account, &*tell, &stop) {
             Ok(()) => return,
-            Err(e) => eprintln!("pinholed: push: {e:#}"),
+            Err(e) => {
+                eprintln!("pinholed: push: {e:#}");
+                tell(Heard::Listening(false));
+                if needs_sign_in(&e) {
+                    return;
+                }
+            }
         }
-        tell(Heard::Listening(false));
         // A connection that held a while was not a failure to back off from.
         if started.elapsed() > RETRY_LAST {
             wait = RETRY_FIRST;
@@ -446,5 +460,45 @@ mod tests {
         b[30] = 1;
         let r = minus(&b, &one);
         assert_eq!((r[30], r[31]), (0, 255));
+    }
+
+    #[test]
+    fn listen_stops_once_provider_says_needs_sign_in() {
+        let dir = std::env::temp_dir().join(format!("pinhole-push-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let count_file = dir.join("calls");
+        let program = dir.join("provider");
+        std::fs::write(
+            &program,
+            format!(
+                r#"#!/bin/sh
+echo x >> "{}"
+while read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  echo "{{\"id\":$id,\"ok\":false,\"error\":{{\"code\":\"needs_sign_in\",\"message\":\"signed out\"}}}}"
+done
+"#,
+                count_file.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard_in = heard.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        listen(
+            program,
+            "alice@example.com".into(),
+            Box::new(move |h| heard_in.lock().unwrap().push(matches!(h, Heard::Listening(true)))),
+            stop,
+        );
+        // Stopped immediately after one needs_sign_in instead of retrying forever.
+        let calls = std::fs::read_to_string(&count_file).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+        assert_eq!(*heard.lock().unwrap(), vec![false]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
