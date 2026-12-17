@@ -295,9 +295,10 @@ is told (`icloud::push`): a WebSocket to `websocket.push.apple.com` with
 a P-256 key gives a push token and a JWT; the token is registered for an
 hour at a time with PDS (`gatewayws.icloud.com/pds`, with the JWT and the
 session's cookies) for `com.apple.icloud-container.com.apple.photos.cloud`,
-and with ckdevice's `tokens/register`, with no subscription of its own
-(the web cannot save one in the photos container, and CloudKit's
-`tokens/create` is gone). A change to `PrimarySync` then comes down the
+with no subscription of its own (the web cannot save one in the photos
+container, and CloudKit's `tokens/create` is gone). ckdevice's
+`tokens/register` is only for icloud.com's older long poll: it refuses a
+socket's token with 400. A change to `PrimarySync` then comes down the
 socket within seconds, saying only that the zone changed: a round starts
 1.5 s after it (the few pushes of one change make one round). A lost
 connection is tried again after 5 s, doubling to 5 minutes; the rounds

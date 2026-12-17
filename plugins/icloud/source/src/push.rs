@@ -1,9 +1,9 @@
 //! Told by Apple when the photos change, as icloud.com is: a WebSocket to
 //! Apple's web push service gives a push token, registered for the photos
 //! container with PDS (Apple's push registry, with a JWT the socket hands
-//! out) and with CloudKit's device service. A change to the library then
-//! comes down the socket within seconds. Nothing in it says what changed:
-//! a sync round asks. See docs/service.md, Staying in sync.
+//! out). A change to the library then comes down the socket within seconds.
+//! Nothing in it says what changed: a sync round asks. See docs/service.md,
+//! Staying in sync.
 
 use std::io::ErrorKind;
 use std::net::TcpStream;
@@ -18,7 +18,7 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use rand::RngCore;
 use reqwest::blocking::Client;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
@@ -187,9 +187,11 @@ fn send(socket: &mut Socket, message: &[u8]) -> Result<()> {
     socket.send(Message::Binary(message.to_vec().into())).context("writing to the push connection")
 }
 
-/// The token registered for the photos container: with PDS, signed with
-/// the key and carrying the socket's JWT and the session's cookies, and
-/// with CloudKit's device service, as icloud.com does.
+/// The token registered for the photos container with PDS, signed with the
+/// key and carrying the socket's JWT and the session's cookies. With PDS
+/// alone, as icloud.com does for a socket: CloudKit's `tokens/register` is
+/// for its older long poll, and since December 2026 refuses a socket's
+/// token (400, "Failed to register token with PDS").
 fn register(http: &Client, session: &Session, key: &SigningKey, token: &[u8], jwt: &str) -> Result<()> {
     let (public, nonce, signature) = signed_nonce(key, Some(2));
     let web_auth = [field(1, &nonce[..]), field(2, &public[..]), field(3, &signature[..]), field(4, jwt)].concat();
@@ -226,23 +228,6 @@ fn register(http: &Client, session: &Session, key: &SigningKey, token: &[u8], jw
     if !status.is_success() || answer.int(1) != Some(0) {
         let message = answer.bytes(2).map(|m| String::from_utf8_lossy(m).into_owned()).unwrap_or_default();
         return Err(anyhow!("PDS answered {status}, status {:?} {message}", answer.int(1)));
-    }
-
-    let device = session.service("ckdeviceservice").ok_or_else(|| anyhow!("the session has no ckdeviceservice"))?;
-    let mut url = url::Url::parse(&format!("{device}/device/1/{CONTAINER}/production/tokens/register"))?;
-    url.query_pairs_mut().extend_pairs(&session.params);
-    let mut request = http.post(url.clone()).header("Content-Type", "text/plain");
-    for (k, v) in &session.headers {
-        request = request.header(k, v);
-    }
-    if let Some(cookie) = session.cookie_header(&url) {
-        request = request.header("Cookie", cookie);
-    }
-    let client_id = session.params.get("clientId").cloned().unwrap_or_default();
-    let body = json!({"apnsEnvironment": "production", "apnsToken": hex(token), "clientID": client_id});
-    let response = request.body(body.to_string()).send().context("registering for pushes with CloudKit")?;
-    if !response.status().is_success() {
-        return Err(anyhow!("CloudKit's tokens/register answered {}", response.status()));
     }
     Ok(())
 }

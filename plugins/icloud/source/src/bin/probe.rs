@@ -3,8 +3,9 @@
 
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
@@ -127,6 +128,12 @@ enum Cmd {
         medium: PathBuf,
         thumb: PathBuf,
     },
+    /// Register for Apple's word of changes as the service does and say
+    /// what comes, for this many seconds (needs --account).
+    Push {
+        #[arg(long, default_value_t = 30)]
+        secs: u64,
+    },
     /// Check whether videos can be streamed: ranged reads, latency, expiry.
     Stream {
         #[arg(long, default_value_t = 3)]
@@ -140,6 +147,9 @@ fn main() -> Result<()> {
     if let Some(dir) = db_path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    if let Cmd::Push { secs } = cli.command {
+        return push(cli.auth, cli.account, secs);
+    }
     let provider = Box::new(ProcessProvider::spawn(
         cli.auth.clone().unwrap_or_else(pinhole_icloud::auth::default_provider),
         cli.account.as_deref().map(pinhole_icloud::auth::state_dir).transpose()?,
@@ -147,6 +157,7 @@ fn main() -> Result<()> {
     let mut client = PhotosClient::new(provider)?;
 
     match cli.command {
+        Cmd::Push { .. } => unreachable!("taken above: it signs in by itself"),
         Cmd::Session => session(&client),
         Cmd::Count => count(&mut client),
         Cmd::PageSize => page_size(&mut client),
@@ -200,6 +211,19 @@ fn main() -> Result<()> {
             record(&mut client, &ids)
         }
     }
+}
+
+fn push(auth: Option<PathBuf>, account: Option<String>, secs: u64) -> Result<()> {
+    let account = account.ok_or_else(|| anyhow!("--account: whose photos to hear of"))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = {
+        let stop = stop.clone();
+        let provider = auth.unwrap_or_else(pinhole_icloud::auth::default_provider);
+        std::thread::spawn(move || pinhole_icloud::push::listen(provider, account, Box::new(|_| {}), stop))
+    };
+    std::thread::sleep(Duration::from_secs(secs));
+    stop.store(true, Ordering::Relaxed);
+    listener.join().map_err(|_| anyhow!("the listener panicked"))
 }
 
 fn default_db() -> PathBuf {
