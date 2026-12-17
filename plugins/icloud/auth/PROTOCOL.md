@@ -70,6 +70,6 @@ only.
 | `wrong_password` | Apple refused the Apple ID or password |
 | `try_again` | Apple would not start the sign-in or failed in it, twice (the provider tries once more by itself); not the password's fault |
 | `wrong_code` | Apple refused the two-factor code |
-| `rate_limited` | Apple is refusing sign-ins for a while; retrying extends the wait |
+| `rate_limited` | Apple refused to start the sign-in (503): too many in a short time, where retrying extends the wait, or the provider lacks something Apple newly asks for and needs an update |
 | `unavailable` | Apple's service answered 5xx or the network is down |
 | `bad_request` | unknown method or missing params |

@@ -2,8 +2,12 @@ import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
+import textwrap
 import types
 import unittest
 
@@ -29,6 +33,12 @@ def load_pinhole_auth(fake_service_cls):
     class PyiCloudConnectionErrorException(PyiCloudException):
         pass
 
+    class PyiCloudAPIResponseException(PyiCloudException):
+        def __init__(self, reason, code=None):
+            super().__init__(reason)
+            self.code = code
+
+    exc.PyiCloudAPIResponseException = PyiCloudAPIResponseException
     base.PyiCloudService = fake_service_cls
     exc.PyiCloudException = PyiCloudException
     exc.PyiCloudFailedLoginException = PyiCloudFailedLoginException
@@ -128,6 +138,81 @@ class PinholeAuthTests(unittest.TestCase):
             self.assertIsNotNone(api)
             # Stale session_token/scnt/session_id were cleared BEFORE PyiCloudService ran.
             self.assertEqual(seen_before_init, [{"client_id": "CID-1", "trust_token": "TRUST-1"}])
+
+    def check_stored_session(self, code):
+        """Connect with a stored session whose check Apple answers with
+        `code`, as pyicloud 1.36 goes about it: (error code, session token)."""
+
+        class CheckingService:
+            def __init__(self, domain, apple_id, password_provider, cookie_directory):
+                try:
+                    self._validate_token()
+                except mod.PyiCloudAPIResponseException:
+                    raise mod.PyiCloudFailedLoginException("Cannot log in: no password was provided")
+
+            def _validate_token(self):
+                raise mod.PyiCloudAPIResponseException("Authentication required for Account.", code)
+
+        mod = load_pinhole_auth(CheckingService)
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = mod.Provider(Path(tmp))
+            provider.session_path("alice@example.com").write_text(json.dumps({"session_token": "TOKEN"}))
+            with self.assertRaises(mod.ProviderError) as ctx:
+                provider.connect("alice@example.com")
+            return ctx.exception.code, provider.session_token("alice@example.com")
+
+    def test_apple_failing_itself_keeps_the_session(self):
+        for code in ("500", "502", "504"):
+            with self.subTest(code=code):
+                self.assertEqual(self.check_stored_session(code), ("unavailable", "TOKEN"))
+
+    def test_session_apple_rejects_is_dropped(self):
+        self.assertEqual(self.check_stored_session("421"), ("needs_sign_in", None))
+
+
+class PinnedIcloudpdTests(unittest.TestCase):
+    """The icloudpd pinned in pinhole-auth, the real one, with Apple played
+    by a stub: no network but uv's, the first time it fetches it."""
+
+    def test_sign_in_sends_the_frame_id_apple_requires(self):
+        # Without X-Apple-Frame-Id Apple answers signin/init 503 for good
+        # (since 2026-12-11), which looks like a rate limit and is not.
+        uv = shutil.which("uv")
+        if not uv:
+            self.skipTest("uv is not installed")
+        header = re.search(r"^# /// script\n.*?^# ///\n", SCRIPT.read_text(), re.M | re.S).group(0)
+        check = header + textwrap.dedent("""
+            import json, sys
+            from unittest import mock
+            from requests import Response, Session
+            from pyicloud_ipd.base import PyiCloudService
+
+            sent = []
+            def answer(self, method, url, **kwargs):
+                sent.append({"url": url, "headers": dict(kwargs.get("headers") or {})})
+                response = Response()
+                response.status_code = 401
+                response.headers["Content-Type"] = "application/json"
+                response._content = b"{}"
+                return response
+
+            with mock.patch.object(Session, "request", answer):
+                try:
+                    PyiCloudService("com", "alice@example.com", lambda: "x", cookie_directory=sys.argv[1])
+                except Exception:
+                    pass
+            print(json.dumps(sent))
+        """)
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "check.py"
+            script.write_text(check)
+            run = subprocess.run([uv, "run", "--quiet", "--script", str(script), str(Path(tmp) / "cookies")],
+                                 capture_output=True, text=True, timeout=300)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            first = json.loads(run.stdout.splitlines()[-1])[0]
+        self.assertTrue(first["url"].endswith("/signin/init"), first["url"])
+        self.assertTrue(first["headers"].get("X-Apple-Frame-Id"))
+        self.assertEqual(first["headers"]["X-Apple-Frame-Id"], first["headers"]["X-Apple-OAuth-State"])
 
 
 if __name__ == "__main__":

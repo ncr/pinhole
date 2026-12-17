@@ -62,7 +62,7 @@ Item {
         case "wrong_password": return qsTr("Apple did not accept that Apple ID or password.")
         case "wrong_code": return qsTr("That code did not work. The newest one Apple sent is the one to type.")
         case "try_again": return qsTr("Apple's sign-in did not go through this time. Try again in a moment.")
-        case "rate_limited": return qsTr("Apple is not taking sign-ins for this Apple ID right now. Try once more in half an hour.")
+        case "rate_limited": return qsTr("Apple refused to start the sign-in. Try once more in half an hour; if it is refused again, update Pinhole.")
         case "needs_sign_in": return qsTr("icloudpd's sign-in for this Apple ID has run out. Sign in with the password instead.")
         case "unavailable": return qsTr("iCloud cannot be reached. Is this computer online?")
         case "read_only": return qsTr("This library is only being looked at here: sign in from a window of your own library.")

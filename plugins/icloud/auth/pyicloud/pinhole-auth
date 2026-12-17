@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
-# requires-python = ">=3.10,<3.14"
-# dependencies = ["icloudpd @ git+https://github.com/icloud-photos-downloader/icloud_photos_downloader@879c561240d993d748ddb4546f935090502b16d3"]  # v1.32.3: a commit, so uv needs no network once it has it
+# requires-python = ">=3.11,<3.16"
+# dependencies = ["icloudpd @ git+https://github.com/icloud-photos-downloader/icloud_photos_downloader@7c6eb78437be996e15adb8716e23d187387dc518"]  # v1.36.2, the first that Apple lets sign in since 2026-12-11 (X-Apple-Frame-Id): a commit, so uv needs no network once it has it
 # ///
 """Pinhole's sign-in provider, built on the pyicloud module inside icloudpd.
 
@@ -23,6 +23,7 @@ from pathlib import Path
 
 from pyicloud_ipd.base import PyiCloudService
 from pyicloud_ipd.exceptions import (
+    PyiCloudAPIResponseException,
     PyiCloudConnectionErrorException,
     PyiCloudException,
     PyiCloudFailedLoginException,
@@ -38,6 +39,20 @@ class ProviderError(Exception):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+
+
+class Service(PyiCloudService):
+    """pyicloud takes any failed check of the stored session for an expired
+    one. Apple failing itself (5xx) says nothing about the session: that is
+    iCloud being away, and the session is kept for the next try."""
+
+    def _validate_token(self):
+        try:
+            return super()._validate_token()
+        except PyiCloudAPIResponseException as e:
+            if re.fullmatch(r"5\d\d", str(e.code)):
+                raise PyiCloudConnectionErrorException(f"Apple answered {e.code}") from e
+            raise
 
 
 class Provider:
@@ -130,7 +145,7 @@ class Provider:
         # the password only when that fails. Calling authenticate() again
         # would be a second sign-in in a row, which Apple answers with 503.
         try:
-            api = PyiCloudService(
+            api = Service(
                 "com", apple_id, lambda: password, cookie_directory=str(self.cookie_dir)
             )
         except PyiCloudFailedLoginException as e:
@@ -152,12 +167,15 @@ class Provider:
                 return self.connect(apple_id, password, again=False)
             raise ProviderError("try_again", f"Apple's sign-in did not go through: {what} {cause or ''}".strip())
         except PyiCloudServiceUnavailableException:
-            # Apple's answer to too many sign-ins in a short time. Every new
-            # attempt stretches the wait, so say so instead of retrying.
+            # Apple's answer (503) to too many sign-ins in a short time, where
+            # every new attempt stretches the wait, so say so instead of
+            # retrying. It is also its answer to a sign-in that lacks
+            # something it newly asks for, as X-Apple-Frame-Id in December
+            # 2026: then no wait helps, only a newer icloudpd (above).
             raise ProviderError(
                 "rate_limited",
-                "Apple is not taking sign-ins for this account right now; "
-                "leave it for half an hour, then try once",
+                "Apple refused to start the sign-in (503): leave it for half an hour, "
+                "then try once; refused again, Pinhole's sign-in needs an update",
             )
         except PyiCloudConnectionErrorException:
             raise ProviderError("unavailable", "Could not reach iCloud")
