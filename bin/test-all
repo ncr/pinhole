@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Every test Pinhole has, as fast as it can go, and nothing on the desktop:
 
     bin/test-all
