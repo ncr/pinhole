@@ -23,6 +23,10 @@ system(wayland-scanner client-header $$CM_XML $$GENERATED/color-management-v1-cl
 IDLE_XML = $$system(pkg-config --variable=pkgdatadir wayland-protocols)/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml
 system(wayland-scanner client-header $$IDLE_XML $$GENERATED/idle-inhibit-unstable-v1-client-protocol.h && \
     wayland-scanner private-code $$IDLE_XML $$GENERATED/idle-inhibit-unstable-v1-protocol.c)
+# And data control, for a copy made with no window (clipboardholder.h).
+DATA_CONTROL_XML = $$system(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-data-control/ext-data-control-v1.xml
+system(wayland-scanner client-header $$DATA_CONTROL_XML $$GENERATED/ext-data-control-v1-client-protocol.h && \
+    wayland-scanner private-code $$DATA_CONTROL_XML $$GENERATED/ext-data-control-v1-protocol.c)
 INCLUDEPATH += $$GENERATED
 # Only the version readers rebuild when Git HEAD moves.
 PINHOLE_BUILD_COMMIT = $$system(git -C $$shell_quote($$PWD/../..) rev-parse HEAD)
@@ -50,7 +54,8 @@ RESOURCES += $$SHADERS_OUT/shaders.qrc
 OTHER_FILES += $$PWD/shaders/hdrvideo.vert $$PWD/shaders/hdrvideo.frag $$PWD/shaders/photo.vert $$PWD/shaders/photo.frag
 SOURCES += $$GENERATED/pointer-gestures-unstable-v1-protocol.c \
     $$GENERATED/idle-inhibit-unstable-v1-protocol.c \
-    $$GENERATED/color-management-v1-protocol.c
+    $$GENERATED/color-management-v1-protocol.c \
+    $$GENERATED/ext-data-control-v1-protocol.c
 
 HEADERS += \
     $$PWD/library.h \
@@ -84,6 +89,7 @@ HEADERS += \
     $$PWD/viewer.h \
     $$PWD/viewermotion.h \
     $$PWD/outgoing.h \
+    $$PWD/clipboardholder.h \
     $$PWD/favourites.h \
     $$PWD/history.h \
     $$PWD/commands.h \
@@ -139,6 +145,7 @@ SOURCES += \
     $$PWD/viewer.cpp \
     $$PWD/viewermotion.cpp \
     $$PWD/outgoing.cpp \
+    $$PWD/clipboardholder.cpp \
     $$PWD/favourites.cpp \
     $$PWD/history.cpp \
     $$PWD/commands.cpp \

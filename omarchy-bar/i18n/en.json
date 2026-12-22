@@ -13,11 +13,18 @@
     "one": "%1 h ago",
     "other": "%1 h ago"
   },
-  "hint": "Drag a photo where it is needed · click to choose several",
+  "hint": "Drag a photo out, or C copies it · click to choose several",
   "chosen": {
-    "one": "%1 chosen · drag it out",
-    "other": "%1 chosen · drag any of them out"
+    "one": "%1 chosen · drag it out, or C copies it",
+    "other": "%1 chosen · drag any of them out, or C copies them"
   },
+  "copying": "Copying…",
+  "copied": {
+    "one": "Copied %1 photo",
+    "other": "Copied %1 photos"
+  },
+  "copiedSome": "Copied %1 of %2",
+  "copyFailed": "Could not be copied",
   "empty": "No photos in Pinhole yet",
   "loading": "Reading the library…",
   "missing": "Pinhole is not installed on this computer",

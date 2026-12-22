@@ -48,13 +48,16 @@ On Omarchy, `bin/install` also gives the bar a Pinhole widget: its camera
 obscura lights up with the number of photos that came since you last
 looked, and a click shows the newest as a small grid to drag them from
 into a chat, a browser or a folder. Click photos to drag several at once.
+C (or Ctrl C) copies the photo under the pointer, or the ones chosen, to the
+clipboard, and the panel closes.
 Photos dropped on the icon are added to the source shown, as on the window;
 a right click opens Pinhole. Dragged off the bar with the right button, the
 icon opens Pinhole where you let it go, in the tile under the pointer as
 Hyprland places a new window; an open Pinhole moves there.
 It goes on the bar with `omarchy bar put io.github.ncr.pinhole`. It reads
 what `pinhole recent --follow` says, drags what `pinhole export` makes (a
-HEIC as a JPEG, as a drag out of the window does) and adds with
+HEIC as a JPEG, as a drag out of the window does), copies with
+`pinhole copy` and adds with
 `pinhole add --json`, whatever the source.
 
 `bin/install` builds the checkout and links the launcher, service and plugins to

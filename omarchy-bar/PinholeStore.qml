@@ -15,6 +15,7 @@ import qs.Commons as Commons
 // each time the library changes (read from its index, no service held
 // open), and `pinhole export` makes the file a drag hands over, as a drag
 // out of Pinhole's own window does (a HEIC as a JPEG, an edit as it looks).
+// `pinhole copy` puts the same on the clipboard, as C in the window does.
 Singleton {
   id: root
 
@@ -127,6 +128,9 @@ Singleton {
   function hide() { open = false }
 
   onOpenChanged: {
+    copyShown.stop()
+    // One still on its way goes on, and its result has nobody to tell.
+    copyState = ""
     if (open) return
     selected = ({})
     markSeen()
@@ -149,6 +153,7 @@ Singleton {
     if (next[id]) delete next[id]
     else next[id] = true
     selected = next
+    if (!copier.running) { copyShown.stop(); copyState = "" }
   }
 
   // What a drag from this photo carries: the photos chosen if it is one of
@@ -393,6 +398,69 @@ Singleton {
       var failedNow = Object.assign({}, failed)
       failedNow[at] = "failed"
       failed = failedNow
+    }
+  }
+
+  // ---- Copied to the clipboard ------------------------------------------
+
+  // How the last copy goes: "copying", "copied", "failed" or "".
+  property string copyState: ""
+  // Of how many asked for, how many came.
+  property int copiedCount: 0
+  property int copyAsked: 0
+  // Asked for while another was on its way, which it takes the place of.
+  property var copyNext: null
+
+  // The photos chosen, else the one with this id (under the pointer).
+  function copy(id) {
+    var ids = selectedCount > 0
+      ? items.filter(function(item) { return !!selected[item.id] }).map(function(item) { return item.id })
+      : id !== "" ? [id] : []
+    if (ids.length === 0) return
+    copyShown.stop()
+    copyState = "copying"
+    copyNext = { ids: ids, source: source }
+    if (copier.running) copier.running = false
+    else copyNow()
+  }
+
+  function copyNow() {
+    if (copier.running || !copyNext) return
+    var next = copyNext
+    copyNext = null
+    copyAsked = next.ids.length
+    copier.answer = null
+    // The ids are the library's, any text: after "--", never an option.
+    copier.command = ["sh", "-c", root.runner, "pinhole", "copy", "--json", "--source", next.source, "--"].concat(next.ids)
+    copier.running = true
+  }
+
+  Process {
+    id: copier
+    property var answer: null
+    stdout: SplitParser {
+      onRead: function(line) { try { copier.answer = JSON.parse(line) } catch (e) {} }
+    }
+    onExited: {
+      if (root.copyNext) { Qt.callLater(root.copyNow); return }
+      if (root.copyState !== "copying") return // the panel closed meanwhile
+      var came = copier.answer ? Number(copier.answer.copied) : 0
+      root.copiedCount = came > 0 ? came : 0
+      root.copyState = root.copiedCount > 0 ? "copied" : "failed"
+      copyShown.restart()
+    }
+  }
+
+  // All copied is the end of the errand, as a drag is: said, and the panel
+  // goes, so the paste that comes next reaches its window. What went wrong
+  // stays to be read.
+  Timer {
+    id: copyShown
+    interval: root.copyState === "copied" && root.copiedCount === root.copyAsked ? 900 : 3200
+    onTriggered: {
+      var whole = root.copyState === "copied" && root.copiedCount === root.copyAsked
+      root.copyState = ""
+      if (whole && !root.dragging) root.open = false
     }
   }
 

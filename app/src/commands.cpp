@@ -1,6 +1,7 @@
 #include "commands.h"
 
 #include "adjustment.h"
+#include "clipboardholder.h"
 #include "library.h"
 #include "outgoing.h"
 #include "recent.h"
@@ -16,12 +17,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QMimeData>
 #include <QLocale>
 #include <QRegularExpression>
 #include <QTimer>
 
 #include <cstdio>
 #include <functional>
+#include <memory>
 #include <termios.h>
 #include <unistd.h>
 
@@ -54,6 +57,10 @@ With no command, the window opens. A command asks the Pinhole service
                          files to hand over, as a drag out of the window
                          makes them: a HEIC as a JPEG, an edit as it looks;
                          prints each file's path. After --, ids only
+  copy [--source <id>] [--json] [--] <id>...
+                         the same files on the clipboard, as C in the window
+                         copies them: one photo as a picture too; with
+                         --source, only if it is the source shown
   storage [--limit <GB>] [--move-to <folder>]
                          where Pinhole keeps its files, and how much room
                          they may take
@@ -65,7 +72,7 @@ With no command, the window opens. A command asks the Pinhole service
 )";
 
 const QStringList kCommands = {"status", "sources", "show", "remove", "sign-in", "sign-out", "sync", "add", "storage",
-                               "recent", "export", "help"};
+                               "recent", "export", "copy", "help"};
 
 void say(const QString &line) {
     std::fputs(qPrintable(line + '\n'), stdout);
@@ -130,6 +137,8 @@ public:
             storage(rest);
         else if (name == "export" && !rest.isEmpty())
             exportPhotos(rest);
+        else if (name == "copy" && !rest.isEmpty())
+            copyPhotos(rest);
         else
             usage();
     }
@@ -573,15 +582,9 @@ private:
     }
 
     void exportFrom(const QString &dir, const QStringList &ids, const QString &folder) {
-        QString error;
-        if (!m_library.open(dir, &error))
-            return fail("not_found", error);
-        m_library.applyAdjustments(AdjustmentStore::load(m_library.dir()));
-        QHash<QByteArray, int> at;
-        for (int i = 0; i < m_library.count(); ++i)
-            at.insert(m_library.at(i).id, i);
-        m_service.setShown(m_library.source());
-        m_outgoing = new Outgoing(&m_library, &m_service, &m_service);
+        if (!openShown(dir))
+            return;
+        const QHash<QByteArray, int> at = positions();
         m_left = int(ids.size());
         for (const QString &id : ids) {
             const auto found = at.constFind(id.toUtf8());
@@ -595,6 +598,84 @@ private:
                                              files.isEmpty() ? QStringLiteral("could not be fetched") : QString());
                                 }, true);
         }
+    }
+
+    // The library shown, open, and what makes files of its photos.
+    bool openShown(const QString &dir) {
+        QString error;
+        if (!m_library.open(dir, &error)) {
+            fail("not_found", error);
+            return false;
+        }
+        m_library.applyAdjustments(AdjustmentStore::load(m_library.dir()));
+        m_service.setShown(m_library.source());
+        m_outgoing = new Outgoing(&m_library, &m_service, &m_service);
+        return true;
+    }
+
+    QHash<QByteArray, int> positions() const {
+        QHash<QByteArray, int> at;
+        for (int i = 0; i < m_library.count(); ++i)
+            at.insert(m_library.at(i).id, i);
+        return at;
+    }
+
+    // Photos of the library shown on the clipboard, as Outgoing::copy puts
+    // them there from the window. With --json one line: {"copied", "failed"},
+    // how many, or {"error", "message"}.
+    void copyPhotos(const QStringList &args) {
+        QStringList ids;
+        QString source;
+        bool ofSource = false, options = true;
+        for (int i = 0; i < args.size(); ++i) {
+            if (!options)
+                ids.append(args[i]);
+            else if (args[i] == QLatin1String("--"))
+                options = false;
+            else if (args[i] == QLatin1String("--json"))
+                m_json = true;
+            else if (args[i] == QLatin1String("--source") && i + 1 < args.size()) {
+                source = args[++i];
+                ofSource = true;
+            } else if (args[i].startsWith(QLatin1Char('-')))
+                return usage();
+            else
+                ids.append(args[i]);
+        }
+        if (ids.isEmpty())
+            return usage();
+        call("status", {}, [this, ids, source, ofSource](const QJsonObject &status) {
+            const QString shown = status.value("library").toString();
+            if (!openShown(shown.isEmpty() ? Storage::library() : shown))
+                return;
+            // An id names a photo in one source only.
+            if (ofSource && m_library.source() != source)
+                return fail("other_source", "another source is shown now");
+            const QHash<QByteArray, int> at = positions();
+            QList<int> found;
+            for (const QString &id : ids)
+                if (const auto it = at.constFind(id.toUtf8()); it != at.constEnd())
+                    found.append(it.value());
+            const int unknown = int(ids.size() - found.size());
+            if (found.isEmpty())
+                return fail("not_found", "not in the library shown");
+            m_outgoing->prepare(m_outgoing->snapshot(found), true, {}, [this, unknown](const QStringList &files, int failed) {
+                if (files.isEmpty())
+                    return fail("unavailable", "could not be fetched");
+                const std::unique_ptr<QMimeData> mime(Outgoing::clipboardData(
+                    files, files.size() == 1 ? Outgoing::clipboardImage(files.first()) : Outgoing::ClipboardImage()));
+                if (!ClipboardHolder::hold(*mime))
+                    return fail("no_clipboard", "this desktop does not let a command set the clipboard");
+                const int missed = failed + unknown;
+                if (m_json)
+                    say(QString::fromUtf8(QJsonDocument(QJsonObject{{"copied", files.size()}, {"failed", missed}})
+                                              .toJson(QJsonDocument::Compact)));
+                else
+                    say(QStringLiteral("Copied %1%2").arg(files.size()).arg(
+                        missed ? QStringLiteral(", %1 failed").arg(missed) : QString()));
+                done(missed ? 1 : 0);
+            }, true);
+        });
     }
 
     void exported(const QString &id, const QString &path, const QString &error) {
@@ -615,7 +696,7 @@ private:
     }
 
     QStringList m_args;
-    // export: the library shown, and what makes its files.
+    // export and copy: the library shown, and what makes its files.
     Library m_library;
     Outgoing *m_outgoing = nullptr;
     int m_left = 0, m_failed = 0;

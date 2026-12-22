@@ -19,13 +19,22 @@
     "many": "%1 godz. temu",
     "other": "%1 godz. temu"
   },
-  "hint": "Przeciągnij zdjęcie tam, gdzie go potrzebujesz · kliknij, by wybrać kilka",
+  "hint": "Przeciągnij zdjęcie albo skopiuj klawiszem C · kliknij, by wybrać kilka",
   "chosen": {
-    "one": "Wybrane: %1 · przeciągnij je",
-    "few": "Wybrane: %1 · przeciągnij którekolwiek",
-    "many": "Wybrane: %1 · przeciągnij którekolwiek",
-    "other": "Wybrane: %1 · przeciągnij którekolwiek"
+    "one": "Wybrane: %1 · przeciągnij je albo skopiuj: C",
+    "few": "Wybrane: %1 · przeciągnij którekolwiek albo skopiuj: C",
+    "many": "Wybrane: %1 · przeciągnij którekolwiek albo skopiuj: C",
+    "other": "Wybrane: %1 · przeciągnij którekolwiek albo skopiuj: C"
   },
+  "copying": "Kopiuję…",
+  "copied": {
+    "one": "Skopiowano %1 zdjęcie",
+    "few": "Skopiowano %1 zdjęcia",
+    "many": "Skopiowano %1 zdjęć",
+    "other": "Skopiowano %1 zdjęcia"
+  },
+  "copiedSome": "Skopiowano %1 z %2",
+  "copyFailed": "Nie udało się skopiować",
   "empty": "W Pinhole nie ma jeszcze zdjęć",
   "loading": "Czytam bibliotekę…",
   "missing": "Pinhole nie jest zainstalowany na tym komputerze",

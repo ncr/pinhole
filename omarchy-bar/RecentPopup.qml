@@ -90,6 +90,7 @@ PanelWindow {
 
   onOpenChanged: {
     hoveredAdded = -1
+    hoveredId = ""
     if (open) {
       body.forceActiveFocus()
       if (bar) bar.requestPopout(coordinatorKey)
@@ -154,6 +155,12 @@ PanelWindow {
         if (popup.store && popup.store.selectedCount > 0) popup.store.selected = ({})
         else popup.close()
       }
+      // C or Ctrl C, as in Pinhole's window.
+      Keys.onPressed: function(event) {
+        if (event.key !== Qt.Key_C || (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.ControlModifier)) return
+        event.accepted = true
+        if (popup.store && !event.isAutoRepeat) popup.store.copy(popup.hoveredId)
+      }
 
       // ---- Header: what this is, and how fresh -----------------------
       Item {
@@ -209,8 +216,8 @@ PanelWindow {
             item: modelData
             dpr: popup.dpr
             onHoveredChanged: {
-              if (hovered) popup.hoveredAdded = modelData.added
-              else if (popup.hoveredAdded === modelData.added) popup.hoveredAdded = -1
+              if (hovered) { popup.hoveredId = modelData.id; popup.hoveredAdded = modelData.added }
+              else if (popup.hoveredId === modelData.id) { popup.hoveredId = ""; popup.hoveredAdded = -1 }
             }
             width: popup.cell
             height: popup.cell
@@ -237,7 +244,7 @@ PanelWindow {
         renderType: Text.NativeRendering
       }
 
-      // ---- Footer: what a hand does here -----------------------------
+      // ---- Footer: what a hand does here, and how a copy goes --------
       Text {
         anchors.bottom: parent.bottom
         width: parent.width
@@ -246,7 +253,13 @@ PanelWindow {
         horizontalAlignment: Text.AlignLeft
         visible: !!popup.store && popup.store.items.length > 0
         readonly property int chosen: popup.store ? popup.store.selectedCount : 0
-        text: chosen > 0 ? strings.tn("chosen", chosen).arg(Commons.I18n.formatNumber(chosen)) : strings.t("hint")
+        readonly property string copying: popup.store ? popup.store.copyState : ""
+        text: copying === "copying" ? strings.t("copying")
+              : copying === "failed" ? strings.t("copyFailed")
+              : copying === "copied" && popup.store.copiedCount < popup.store.copyAsked
+                ? strings.t("copiedSome").arg(Commons.I18n.formatNumber(popup.store.copiedCount)).arg(Commons.I18n.formatNumber(popup.store.copyAsked))
+              : copying === "copied" ? "✓ " + strings.tn("copied", popup.store.copiedCount).arg(Commons.I18n.formatNumber(popup.store.copiedCount))
+              : chosen > 0 ? strings.tn("chosen", chosen).arg(Commons.I18n.formatNumber(chosen)) : strings.t("hint")
         textFormat: Text.PlainText
         elide: Text.ElideNone
         wrapMode: Text.NoWrap
@@ -254,13 +267,14 @@ PanelWindow {
         minimumPixelSize: Style.font.caption - 2
         font.family: popup.store ? popup.store.fontFamily : Style.font.family
         font.pixelSize: Style.font.caption
-        color: chosen > 0 ? Commons.Color.accent : Commons.Color.muted
+        color: chosen > 0 || copying !== "" ? Commons.Color.accent : Commons.Color.muted
         renderType: Text.NativeRendering
       }
     }
   }
 
-  // When the photo under the pointer was added; -1 with none.
+  // The photo under the pointer, "" with none, and when it was added, -1.
+  property string hoveredId: ""
   property real hoveredAdded: -1
 
   // "just now", "12 min ago", "3 h ago", then the day.
