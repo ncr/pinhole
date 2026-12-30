@@ -17,6 +17,7 @@ pub mod db;
 pub mod gainmap;
 pub mod jpeg;
 pub mod kinds;
+pub mod phone;
 pub mod plugins;
 pub mod process;
 pub mod render;

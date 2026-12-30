@@ -76,6 +76,12 @@ downloaded and a folder's are made from the photo.
   `upload.rs`). An `AddError` says why one cannot be added; the library
   hears of what was added at the next round, as of any other change.
 
+**A phone's photos** come before the source has them ([phone.md](phone.md)):
+
+- `key_of(file)`: the key the source will have for that original, so that
+  the photo is known when the source brings it. None, the default, and the
+  phone's photos do not come to this source.
+
 **Favourites** are the one thing besides adding that a window changes:
 
 - `set_favorite(index, ids, favorite)`: make these assets favourites, or

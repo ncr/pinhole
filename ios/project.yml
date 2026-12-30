@@ -1,0 +1,67 @@
+# Pinhole's camera app: `xcodegen` makes PinholeCamera.xcodeproj of this.
+name: PinholeCamera
+options:
+  bundleIdPrefix: dev.ncr
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  PinholeCamera:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - Assets.xcassets
+      - Localizable.xcstrings
+      - InfoPlist.xcstrings
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ncr.pinhole.camera
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Pinhole
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, pl]
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen:
+          UIColorName: Launch
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIStatusBarHidden: true
+        UIRequiredDeviceCapabilities: [arm64]
+        NSCameraUsageDescription: Pinhole takes photos with the camera.
+        NSPhotoLibraryAddUsageDescription: Each photo is saved in Photos, which takes it to iCloud.
+        NSLocationWhenInUseUsageDescription: Where a photo was taken is written in it, as the Camera app does.
+        # A paired computer is spoken to over Tailscale, which encrypts
+        # everything itself, by its address there.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.ncr.pinhole.camera.pair
+            CFBundleURLSchemes: [pinhole-camera]
+  PinholeCameraTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: PinholeCamera
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  PinholeCamera:
+    build:
+      targets:
+        PinholeCamera: all
+        PinholeCameraTests: [test]
+    test:
+      targets: [PinholeCameraTests]

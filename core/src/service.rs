@@ -84,8 +84,8 @@ pub struct Config {
 }
 
 /// What a window may not ask of a service of a library given (Config::given).
-const CHANGES: [&str; 10] =
-    ["set_source", "remove_source", "sign_out", "sign_in", "submit_code", "add", "set_favorite", "set_edit", "set_storage", "plugins_changed"];
+const CHANGES: [&str; 12] =
+    ["pair_phone", "forget_phone", "set_source", "remove_source", "sign_out", "sign_in", "submit_code", "add", "set_favorite", "set_edit", "set_storage", "plugins_changed"];
 
 /// Where to answer one request.
 #[derive(Clone)]
@@ -231,6 +231,8 @@ struct Shared {
     /// when a round looks for them again, and how long it waits the time
     /// after, doubling to an hour. None while none are owed.
     thumbs_owed: Mutex<Option<(Instant, Duration)>>,
+    /// Tells the phone's way in that a phone was paired (phone.rs).
+    phone_paired: Mutex<mpsc::Sender<()>>,
     /// When sync rounds ran and run next: the `rounds` event.
     rounds: Mutex<Rounds>,
     /// The source shown, watched for changes as they happen, if it can be.
@@ -830,6 +832,7 @@ pub fn run(config: Config) -> Result<()> {
     let (lookup_tx, lookup_rx) = mpsc::channel::<Job>();
     let (sync_tx, sync_rx) = mpsc::channel::<()>();
     let (carry_tx, carry_rx) = mpsc::channel::<()>();
+    let (phone_tx, phone_rx) = mpsc::channel::<()>();
     let (download_tx, download_rx) = mpsc::channel::<Job>();
     let (changes_tx, changes_rx) = mpsc::channel::<(String, Value, Reply)>();
     let (favorites_tx, favorites_rx) = mpsc::channel::<(Value, Reply)>();
@@ -865,6 +868,7 @@ pub fn run(config: Config) -> Result<()> {
         shown: std::sync::atomic::AtomicU64::new(0),
         rounds_shown: std::sync::atomic::AtomicU64::new(u64::MAX),
         thumbs_owed: Mutex::new(None),
+        phone_paired: Mutex::new(phone_tx),
         rounds: Mutex::new(Rounds::default()),
         watch: Mutex::new(None),
         adding: Mutex::new(()),
@@ -970,6 +974,12 @@ pub fn run(config: Config) -> Result<()> {
             std::thread::spawn(move || carry_loop(shared, carry_rx));
         }
         watch(&shared, &*shared.source());
+        {
+            let taking = shared.clone();
+            std::thread::spawn(move || {
+                crate::phone::listen(crate::phone::path(), phone_rx, Arc::new(move |photo, body, length| arrive(&taking, photo, body, length)))
+            });
+        }
         {
             let shared = shared.clone();
             std::thread::spawn(move || shared.workers.supervise(|| shared.workers_shown(), |event| shared.broadcast(event)));
@@ -1288,6 +1298,21 @@ fn talk(shared: Arc<Shared>, stream: UnixStream, out: Arc<Window>) -> Result<()>
                     }
                 });
             }
+            // Tailscale is asked where this computer is: a moment.
+            Some("pair_phone") => {
+                let shared = shared.clone();
+                std::thread::spawn(move || match crate::phone::pair(&crate::phone::path()) {
+                    Ok(paired) => {
+                        let _ = shared.phone_paired.lock().unwrap().send(());
+                        reply.send(Ok(paired))
+                    }
+                    Err(e) => reply.send(Err(("unavailable", format!("{e:#}")))),
+                });
+            }
+            Some("forget_phone") => match crate::phone::forget(&crate::phone::path()) {
+                Ok(()) => reply.send(Ok(json!({}))),
+                Err(e) => reply.send(Err(("unavailable", format!("{e:#}")))),
+            },
             Some("storage") => reply.send(Ok(shared.storage.report())),
             Some("set_storage") => {
                 let params = &request["params"];
@@ -1409,6 +1434,119 @@ fn add(shared: &Shared, params: &Value, reply: &Reply) -> std::result::Result<Va
     reply.event(progress(total, None, bytes));
     let count = |state: &str| results.iter().filter(|r| r["state"] == state).count();
     Ok(json!({"source": id, "added": count("added"), "duplicates": count("duplicate"), "failed": count("failed"), "files": results}))
+}
+
+/// A photo a phone sends as it takes it (phone.rs), in the library at
+/// once, ahead of the source shown, which has it later by way of the
+/// phone's own iCloud: until then as the source will describe it, its
+/// original in the cache under the key the source will have for it, so it
+/// is never downloaded. Not held up by a round under way, which may be
+/// waiting on the network.
+fn arrive(shared: &Shared, photo: &crate::phone::Photo, body: &mut dyn Read, length: u64) -> Result<crate::phone::Taken> {
+    use crate::phone::Taken;
+    use crate::source::{Asset, Kind, Rendition};
+    let started = Instant::now();
+    let extension = crate::add::extension(Path::new(&photo.name));
+    let file_type = match extension.as_str() {
+        "heic" => "public.heic",
+        "jpg" => "public.jpeg",
+        _ => return Err(anyhow!("neither a HEIC nor a JPEG")),
+    };
+    let part = Part(part_of(&shared.storage.cache().join("original").join(format!("phone-{:08x}", rand::random::<u32>())), None));
+    std::fs::create_dir_all(part.0.parent().expect("the cache"))?;
+    let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part.0)?;
+    let got = std::io::copy(body, &mut file)?;
+    if got != length {
+        return Err(anyhow!("cut off after {got} of {length} bytes"));
+    }
+    file.sync_data()?;
+    let received = started.elapsed();
+
+    // The source and its library as one pair, moved by nothing meanwhile.
+    let _still = shared.storage.library_moving.read().unwrap_or_else(PoisonError::into_inner);
+    let (source, library) = (shared.source(), shared.storage.library());
+    let Some(key) = source.key_of(&part.0)? else { return Ok(Taken::NoPlace) };
+    crate::storage::private_dir(&library)?;
+    let mut db = crate::db::open(&library.join("library.sqlite"))?;
+    // Not into a library not listed yet, nor another source's.
+    if crate::db::meta(&db, "source") != Some(source.id()) {
+        return Ok(Taken::NoPlace);
+    }
+    if crate::db::has_original(&db, &key)? {
+        return Ok(Taken::Had);
+    }
+    // Before it is kept: a file no image can be made of stays out.
+    let medium = crate::render::render_path(&part.0, crate::render::MEDIUM_EDGE, false)?;
+    let place = |want: Want, key: &str, extension: &str| -> Result<PathBuf> {
+        let path = shared.storage.cache().join(cached_path(want, key, extension, false));
+        std::fs::create_dir_all(path.parent().expect("the cache"))?;
+        Ok(path)
+    };
+    let (medium_key, thumb_key) = (format!("{key}-medium"), format!("{key}-thumb"));
+    let medium_path = place(Want::Medium, &medium_key, "jpg")?;
+    let medium_part = Part(part_of(&medium_path, None));
+    std::fs::File::options().write(true).create_new(true).mode(0o600).open(&medium_part.0)?.write_all(&medium)?;
+    let thumb = crate::render::render_path(&medium_part.0, crate::render::THUMB_EDGE, false)?;
+    let thumb = crate::sync::keep_thumb(&library, &thumb_key, &thumb)?;
+    std::fs::rename(&medium_part.0, &medium_path)?;
+    let full = place(Want::Full, &key, crate::service::extension(file_type))?;
+    let _ = std::fs::remove_file(&full);
+    std::fs::hard_link(&part.0, &full).or_else(|_| std::fs::copy(&part.0, &full).map(|_| ()))?;
+    std::fs::rename(&part.0, place(Want::Original, &key, crate::service::extension(file_type))?)?;
+
+    let size = length as i64;
+    let rendition = |want: Want, key: &str, file_type: &str, original: bool| Rendition {
+        want,
+        name: "phone".into(),
+        key: key.to_owned(),
+        width: photo.width.filter(|_| original),
+        height: photo.height.filter(|_| original),
+        size: original.then_some(size),
+        file_type: Some(file_type.to_owned()),
+    };
+    let asset = Asset {
+        id: photo.id.clone(),
+        filename: Some(photo.name.clone()),
+        item_type: Some(file_type.into()),
+        taken: Some(photo.taken),
+        added: Some(millis(SystemTime::now()) as i64),
+        kind: Kind::Photo,
+        favorite: false,
+        duration: None,
+        orientation: None,
+        has_location: photo.location.is_some(),
+        location: photo.location,
+        size: Some(size),
+        effect: None,
+        renditions: vec![
+            rendition(Want::Thumb, &thumb_key, "public.jpeg", false),
+            rendition(Want::Medium, &medium_key, "public.jpeg", false),
+            rendition(Want::Full, &key, file_type, true),
+            rendition(Want::Original, &key, file_type, true),
+        ],
+        edit: None,
+        subtype: None,
+    };
+    if !crate::db::arrive(&mut db, &asset, &key, &thumb, crate::sync::now_secs())? {
+        return Ok(Taken::Had);
+    }
+    let version: i64 = crate::db::meta(&db, "library_version").and_then(|v| v.parse().ok()).unwrap_or(0);
+    shared.broadcast(json!({"event": "library_changed", "version": version, "added": 1, "removed": 0}));
+    shared.broadcast(sources_event(shared));
+    eprintln!(
+        "pinholed: {} from the phone: {} KB in {} ms, in the library {} ms later",
+        photo.name, length >> 10, received.as_millis(), (started.elapsed() - received).as_millis()
+    );
+    Ok(Taken::Arrived)
+}
+
+/// A part file, gone with whoever was writing it unless renamed.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Turn and crop a photo in its source (`asset`, `turn`, `crop` as

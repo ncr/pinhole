@@ -1,0 +1,54 @@
+name: Pinhole camera for iPhone
+on:
+  push:
+    branches: [main]
+    paths: [ios/**, .github/workflows/ios.yml]
+  pull_request:
+    paths: [ios/**, .github/workflows/ios.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Build, tests and a look
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Make the Xcode project
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install --quiet xcodegen
+          cd ios && xcodegen
+      - name: Build for an iPhone, unsigned
+        run: >
+          xcodebuild build -quiet -project ios/PinholeCamera.xcodeproj -scheme PinholeCamera
+          -destination generic/platform=iOS -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO
+      - name: Test and look on a simulator
+        run: |
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl boot "$phone" || true
+          xcodebuild test -project ios/PinholeCamera.xcodeproj -scheme PinholeCamera \
+            -destination "id=$phone" -derivedDataPath ios/build | grep -vE '^\s*(cd|export|/Applications)' | tail -60
+          app=ios/build/Build/Products/Debug-iphonesimulator/PinholeCamera.app
+          xcrun simctl install "$phone" "$app"
+          mkdir -p shots
+          xcrun simctl launch "$phone" dev.ncr.pinhole.camera -AppleLanguages '(pl)'
+          sleep 8 && xcrun simctl io "$phone" screenshot shots/camera.png
+          token=$(printf 'a%.0s' $(seq 64))
+          xcrun simctl openurl "$phone" "pinhole-camera://pair?name=desk&address=127.0.0.1:8747&token=$token"
+          sleep 5 && xcrun simctl io "$phone" screenshot shots/pair.png
+        shell: bash -eo pipefail {0}
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-screenshots
+          path: shots/
+          if-no-files-found: warn
+          retention-days: 14

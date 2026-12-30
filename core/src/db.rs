@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::source::{Asset, Kind};
 
@@ -109,8 +109,20 @@ fn create(db: &Connection) -> Result<()> {
             file_type TEXT,
             PRIMARY KEY (asset_id, kind)
         ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS renditions_by_original ON renditions(key) WHERE kind = 'original';
         CREATE TRIGGER IF NOT EXISTS assets_forget_renditions AFTER DELETE ON assets BEGIN
             DELETE FROM renditions WHERE asset_id = old.id;
+        END;
+        -- Photos here ahead of their source (a phone's, phone.rs), each
+        -- until the source has an asset with the same original (its key):
+        -- then that takes its place (Index::put).
+        CREATE TABLE IF NOT EXISTS arrivals (
+            asset_id TEXT PRIMARY KEY,
+            key TEXT NOT NULL UNIQUE,
+            arrived_at INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS assets_forget_arrivals AFTER DELETE ON assets BEGIN
+            DELETE FROM arrivals WHERE asset_id = old.id;
         END;
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);",
     )?;
@@ -135,6 +147,92 @@ pub fn set_meta(db: &Connection, key: &str, value: &str) -> Result<()> {
 
 pub fn meta(db: &Connection, key: &str) -> Option<String> {
     db.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).ok()
+}
+
+/// A new library version: a window would draw something differently.
+pub fn new_version(db: &Connection) -> Result<i64> {
+    Ok(db.query_row(
+        "INSERT INTO meta(key, value) VALUES ('library_version', '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) RETURNING CAST(value AS INTEGER)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// How long a photo here ahead of its source waits for it. One that never
+/// comes was deleted on the phone before iCloud had it.
+const ARRIVAL_WAITS_SECS: i64 = 7 * 24 * 3600;
+
+/// A thumbnail made: its path in the library, size and average colour.
+pub struct Thumb {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub colour: u32,
+}
+
+/// Put a photo here ahead of its source, whose key for its original is
+/// `key`, with its thumbnail. False, and nothing done, when the library has
+/// a photo with that original already, or one of that id.
+pub fn arrive(db: &mut Connection, asset: &Asset, key: &str, thumb: &Thumb, now: i64) -> Result<bool> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if has_original(&tx, key)? || tx.query_row("SELECT 1 FROM assets WHERE id = ?1", [&asset.id], |_| Ok(())).optional()?.is_some() {
+        return Ok(false);
+    }
+    put_in(&tx, asset)?;
+    tx.execute(
+        "UPDATE assets SET thumb_path = ?2, thumb_w = ?3, thumb_h = ?4, avg_color = ?5 WHERE id = ?1",
+        params![asset.id, thumb.path, thumb.width, thumb.height, thumb.colour],
+    )?;
+    tx.execute("INSERT INTO arrivals (asset_id, key, arrived_at) VALUES (?1, ?2, ?3)", params![asset.id, key, now])?;
+    new_version(&tx)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Whether the library has a photo whose original is this one.
+pub fn has_original(db: &Connection, key: &str) -> Result<bool> {
+    Ok(db.query_row("SELECT 1 FROM renditions WHERE kind = 'original' AND key = ?1", [key], |_| Ok(())).optional()?.is_some())
+}
+
+/// Write one asset and its renditions as they are now.
+fn put_in(tx: &Connection, a: &Asset) -> Result<()> {
+    let (latitude, longitude) = a.location.map(|p| p.degrees())
+        .map_or((None, None), |(lat, lon)| (Some(lat), Some(lon)));
+    let has_location = a.has_location || a.location.is_some();
+    let effect = a.effect.map(|e| e.name());
+    // An update in place, not a replace: the thumbnail columns
+    // belong to whoever makes thumbnails and survive a re-listing.
+    let mut asset_stmt = tx.prepare_cached(
+        "INSERT INTO assets
+         (id, item_type, filename, asset_date, added_date, favorite, duration, orientation,
+          has_location, is_video, is_live, size, live_effect, latitude, longitude, edit, subtype)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+         ON CONFLICT(id) DO UPDATE SET
+           item_type = excluded.item_type, filename = excluded.filename,
+           asset_date = excluded.asset_date, added_date = excluded.added_date, favorite = excluded.favorite,
+           duration = excluded.duration, orientation = excluded.orientation,
+           has_location = excluded.has_location, is_video = excluded.is_video, is_live = excluded.is_live,
+           size = excluded.size, live_effect = excluded.live_effect,
+           latitude = excluded.latitude, longitude = excluded.longitude, edit = excluded.edit,
+           subtype = excluded.subtype",
+    )?;
+    let mut clear = tx.prepare_cached("DELETE FROM renditions WHERE asset_id = ?1")?;
+    let mut rendition = tx.prepare_cached(
+        "INSERT INTO renditions (asset_id, kind, name, key, width, height, size, file_type)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    asset_stmt.execute(params![
+        a.id, a.item_type, a.filename, a.taken, a.added, a.favorite, a.duration, a.orientation,
+        has_location, a.kind == Kind::Video, a.kind == Kind::Live, a.size, effect, latitude, longitude, a.edit, a.subtype,
+    ])?;
+    clear.execute([&a.id])?;
+    for r in &a.renditions {
+        rendition.execute(params![
+            a.id, r.want.name(), r.name, r.key, r.width, r.height, r.size, r.file_type,
+        ])?;
+    }
+    Ok(())
 }
 
 /// What putting and removing assets changed, as far as a window cares.
@@ -194,34 +292,17 @@ impl<'a> Index<'a> {
         if self.stopping() {
             return Err(crate::source::Stopped.into());
         }
-        let tx = self.conn.transaction()?;
+        // At once: one begun reading and then writing fails outright when a
+        // photo from a phone is written between (phone.rs).
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut before = tx.prepare_cached(
                 "SELECT a.favorite, a.asset_date, r.key, a.live_effect, a.latitude, a.longitude, a.has_location FROM assets a
                  LEFT JOIN renditions r ON r.asset_id = a.id AND r.kind = 'thumb' WHERE a.id = ?1",
             )?;
-            // An update in place, not a replace: the thumbnail columns
-            // belong to whoever makes thumbnails and survive a re-listing.
-            let mut asset_stmt = tx.prepare_cached(
-                "INSERT INTO assets
-                 (id, item_type, filename, asset_date, added_date, favorite, duration, orientation,
-                  has_location, is_video, is_live, size, live_effect, latitude, longitude, edit, subtype)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-                 ON CONFLICT(id) DO UPDATE SET
-                   item_type = excluded.item_type, filename = excluded.filename,
-                   asset_date = excluded.asset_date, added_date = excluded.added_date, favorite = excluded.favorite,
-                   duration = excluded.duration, orientation = excluded.orientation,
-                   has_location = excluded.has_location, is_video = excluded.is_video, is_live = excluded.is_live,
-                   size = excluded.size, live_effect = excluded.live_effect,
-                   latitude = excluded.latitude, longitude = excluded.longitude, edit = excluded.edit,
-                   subtype = excluded.subtype",
-            )?;
             let mut stale_thumb = tx.prepare_cached("UPDATE assets SET thumb_path = NULL WHERE id = ?1")?;
-            let mut clear = tx.prepare_cached("DELETE FROM renditions WHERE asset_id = ?1")?;
-            let mut rendition = tx.prepare_cached(
-                "INSERT INTO renditions (asset_id, kind, name, key, width, height, size, file_type)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
+            let arrivals = tx.query_row("SELECT 1 FROM arrivals", [], |_| Ok(())).optional()?.is_some();
+            let mut arrived = tx.prepare_cached("SELECT asset_id FROM arrivals WHERE key = ?1")?;
             for a in assets {
                 let old = before.query_row([&a.id], |r| {
                     Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?,
@@ -252,19 +333,21 @@ impl<'a> Index<'a> {
                     }
                 }
                 self.seen.insert(a.id.clone());
-                asset_stmt.execute(params![
-                    a.id, a.item_type, a.filename, a.taken, a.added, a.favorite, a.duration, a.orientation,
-                    has_location, a.kind == Kind::Video, a.kind == Kind::Live, a.size, effect, latitude, longitude, a.edit, a.subtype,
-                ])?;
+                put_in(&tx, a)?;
                 // An edit gives the photo a new thumbnail: forget the old one.
                 if old.as_ref().is_some_and(|o| o.2.is_some() && o.2 != thumb) {
                     stale_thumb.execute([&a.id])?;
                 }
-                clear.execute([&a.id])?;
-                for r in &a.renditions {
-                    rendition.execute(params![
-                        a.id, r.want.name(), r.name, r.key, r.width, r.height, r.size, r.file_type,
-                    ])?;
+                // Here ahead of its source, and now the source's: under this
+                // very id it waits no more, under another that one goes.
+                if arrivals {
+                    tx.execute("DELETE FROM arrivals WHERE asset_id = ?1", [&a.id])?;
+                    let original = a.rendition(crate::source::Want::Original).map(|r| &r.key);
+                    let ahead: Option<String> = arrived.query_row([original], |r| r.get(0)).optional()?;
+                    if let Some(id) = ahead {
+                        tx.execute("DELETE FROM assets WHERE id = ?1", [&id])?;
+                        self.changes.removed.push(id);
+                    }
                 }
             }
         }
@@ -275,7 +358,9 @@ impl<'a> Index<'a> {
     /// Remove assets the source no longer has, with everything kept about
     /// them (the sources' tables follow by trigger).
     pub fn remove(&mut self, ids: &[String]) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        // At once: one begun reading and then writing fails outright when a
+        // photo from a phone is written between (phone.rs).
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for id in ids {
             let had = tx.query_row("SELECT 1 FROM assets WHERE id = ?1", [id], |_| Ok(())).is_ok();
             if had && !self.changes.removed.contains(id) {
@@ -287,12 +372,22 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
+    /// Photos here ahead of their source that it never came to have.
+    pub fn remove_overdue(&mut self, now: i64) -> Result<()> {
+        let overdue: Vec<String> = self
+            .conn
+            .prepare("SELECT asset_id FROM arrivals WHERE arrived_at < ?1")?
+            .query_map([now - ARRIVAL_WAITS_SECS], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if overdue.is_empty() { Ok(()) } else { self.remove(&overdue) }
+    }
+
     /// Everything not put since this began: after a full listing, what the
-    /// source no longer has.
+    /// source no longer has (not what is here ahead of it).
     pub fn remove_unseen(&mut self) -> Result<usize> {
         let stale: Vec<String> = self
             .conn
-            .prepare("SELECT id FROM assets")?
+            .prepare("SELECT id FROM assets WHERE id NOT IN (SELECT asset_id FROM arrivals)")?
             .query_map([], |r| r.get::<_, String>(0))?
             .filter_map(|r| r.ok())
             .filter(|id| !self.seen.contains(id))
@@ -367,6 +462,42 @@ mod tests {
         assert_eq!(index.changes.removed, ["b", "c"]);
         let left: i64 = conn.query_row("SELECT count(*) FROM renditions", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_photo_ahead_of_its_source_gives_way_to_the_sources_own() {
+        let dir = temp("arrive");
+        let mut conn = open(&dir.join("library.sqlite")).unwrap();
+        let with_original = |id: &str, thumb: &str, original: &str| {
+            let mut a = asset(id, false, thumb);
+            a.renditions.push(Rendition { want: Want::Original, key: original.into(), ..a.renditions[0].clone() });
+            a
+        };
+        let thumb = |path: &str| Thumb { path: path.into(), width: 4, height: 3, colour: 7 };
+        let ids = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT id FROM assets ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+        };
+        for (id, key) in [("phone-1", "o1"), ("same", "o2"), ("same-edited", "o3"), ("never", "o4")] {
+            assert!(arrive(&mut conn, &with_original(id, "p", key), key, &thumb("t"), 1000).unwrap());
+        }
+        assert!(!arrive(&mut conn, &with_original("again", "p", "o1"), "o1", &thumb("t"), 1000).unwrap());
+        assert_eq!(meta(&conn, "library_version").as_deref(), Some("4"));
+
+        // Listed before the source has them: they stay.
+        let mut index = Index::new(&mut conn);
+        assert_eq!(index.remove_unseen().unwrap(), 0);
+        // The source has three: one under an id of its own.
+        let mut index = Index::new(&mut conn);
+        index.put(&[with_original("cloud-1", "k", "o1"), with_original("same", "k", "o2"), with_original("same-edited", "k", "other")]).unwrap();
+        assert_eq!(index.changes.added, ["cloud-1"]);
+        assert_eq!(index.changes.removed, ["phone-1"]);
+        index.remove_overdue(1000 + ARRIVAL_WAITS_SECS).unwrap();
+        assert_eq!(ids(index.conn), ["cloud-1", "never", "same", "same-edited"]);
+        // Only what never came is given up.
+        index.remove_overdue(1001 + ARRIVAL_WAITS_SECS).unwrap();
+        assert_eq!(ids(index.conn), ["cloud-1", "same", "same-edited"]);
+        assert!(!arrive(&mut conn, &with_original("late", "p", "o1"), "o1", &thumb("t"), 1000).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

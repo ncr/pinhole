@@ -496,6 +496,14 @@ pub trait Source: Send + Sync {
         Err(crate::add::AddError::new("unsupported", format!("{} cannot be added to", self.name())).into())
     }
 
+    /// The key this source will have for the `original` in this file once
+    /// it has it (iCloud's: its checksum), by which a photo here ahead of
+    /// it (phone.rs) is known when it comes. None, the default: a phone's
+    /// photos do not come to this source.
+    fn key_of(&self, _file: &std::path::Path) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// Make these assets favourites, or not, where the source keeps that:
     /// iCloud in its records, a folder in its library alone. `index` is
     /// the library's, for what the source keeps there; `assets.favorite`

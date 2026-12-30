@@ -61,6 +61,10 @@ With no command, the window opens. A command asks the Pinhole service
                          the same files on the clipboard, as C in the window
                          copies them: one photo as a picture too; with
                          --source, only if it is the source shown
+  phone [--forget]       a QR code that pairs Pinhole's camera app on an
+                         iPhone with this computer: each photo it takes is
+                         here at once (docs/phone.md). --forget lets no
+                         phone paired so far in any more
   storage [--limit <GB>] [--move-to <folder>]
                          where Pinhole keeps its files, and how much room
                          they may take
@@ -71,7 +75,7 @@ With no command, the window opens. A command asks the Pinhole service
   help                   this
 )";
 
-const QStringList kCommands = {"status", "sources", "show", "remove", "sign-in", "sign-out", "sync", "add", "storage",
+const QStringList kCommands = {"status", "sources", "show", "remove", "sign-in", "sign-out", "sync", "add", "phone", "storage",
                                "recent", "export", "copy", "help"};
 
 void say(const QString &line) {
@@ -133,6 +137,8 @@ public:
             sync();
         else if (name == "add" && !rest.isEmpty())
             add(rest);
+        else if (name == "phone" && (rest.isEmpty() || rest == QStringList{"--forget"}))
+            phone(!rest.isEmpty());
         else if (name == "storage")
             storage(rest);
         else if (name == "export" && !rest.isEmpty())
@@ -519,6 +525,29 @@ private:
                                           .toJson(QJsonDocument::Compact)));
             }
             done(failed ? 1 : 0);
+        });
+    }
+
+    void phone(bool forget) {
+        if (forget)
+            return call("forget_phone", {}, [this](const QJsonObject &) {
+                say("No phone is paired with this computer any more");
+                done();
+            });
+        call("pair_phone", {}, [this](const QJsonObject &paired) {
+            // Two rows of the code to a line, black on white whatever the
+            // terminal's colours, with the empty edge a reader needs.
+            const QJsonArray rows = paired.value("qr").toArray();
+            const int size = int(rows.size()), edge = 3;
+            const auto dark = [&](int y, int x) { return y >= 0 && y < size && x >= 0 && x < size && rows.at(y).toString().at(x) == QLatin1Char('1'); };
+            for (int y = -edge; y < size + edge; y += 2) {
+                QString line;
+                for (int x = -edge; x < size + edge; ++x)
+                    line += dark(y, x) ? (dark(y + 1, x) ? QStringLiteral("█") : QStringLiteral("▀")) : (dark(y + 1, x) ? QStringLiteral("▄") : QStringLiteral(" "));
+                say(QStringLiteral("\033[30;107m%1\033[0m").arg(line));
+            }
+            say(QStringLiteral("Point the iPhone's camera at it: photos go to %1 as they are taken").arg(paired.value("name").toString()));
+            done();
         });
     }
 

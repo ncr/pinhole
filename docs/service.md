@@ -97,6 +97,8 @@ service tripped over (a panic, a bug): the rest go on.
 | `discover` | | what could be added: `icloudpd` and `folders`, and each kind's under `kinds`; see Sources |
 | `sign_in` | `kind` (`icloud` unless said), `apple_id`, and `password` unless icloudpd is signed in to it | `state`: `signed_in` (added and shown) or `needs_code` |
 | `submit_code` | `kind` (`icloud` unless said), `apple_id`, `code` (six digits) | `state`: `signed_in` (added and shown) |
+| `pair_phone` | | `name` (this computer's), `link` and `qr` (a row of 0s and 1s each): what pairs the camera app on an iPhone; `unavailable` without Tailscale; see [phone.md](phone.md) |
+| `forget_phone` | | `{}`: no phone paired so far is let in any more |
 | `storage` | | where and how much: `location` (the one folder), `library`, `cache`, `limit_bytes`, `min_limit_bytes`, `default_limit_bytes`, `limit_set`, `used_bytes` (all of it), `kinds` (bytes of `library` and of each kind of photo), `freeing`, `moving` (`done_bytes`, `total_bytes`, or null) |
 | `set_storage` | `limit_bytes` and/or `location` (an absolute folder) | as `storage`, after the change (see Storage) |
 | `ping` | | `{}` |

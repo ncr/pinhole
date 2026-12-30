@@ -362,6 +362,19 @@ impl Source for IcloudSource {
         result
     }
 
+    /// Apple's checksum of a file, a master's `fileChecksum`: 1, then the
+    /// SHA-1 of its salts and the file.
+    fn key_of(&self, file: &std::path::Path) -> Result<Option<String>> {
+        use base64::Engine;
+        use sha1::Digest;
+        let mut hash = sha1::Sha1::new();
+        hash.update(b"com.apple.XattrObjectSalt\0com.apple.DataObjectSalt\0");
+        std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
+        let mut key = vec![1u8];
+        key.extend(hash.finalize());
+        Ok(Some(base64::engine::general_purpose::STANDARD.encode(key)))
+    }
+
     /// In iCloud itself, as icloud.com sets them (`favorite`), with the
     /// change tags the index has; the new ones go back into it, so the next
     /// change needs no lookup.
@@ -447,5 +460,21 @@ impl pinhole_core::synced::Carrier for IcloudSource {
 
     fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
         self.on_drive(|drive, session| drive.write(session, name, bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As the checksums of a library's own originals came out of their
+    /// files (1073 of them, December 2026).
+    #[test]
+    fn a_files_key_is_apples_checksum_of_it() {
+        let file = std::env::temp_dir().join(format!("pinhole-key-of-{}", std::process::id()));
+        std::fs::write(&file, b"abc").unwrap();
+        let key = IcloudSource::new(PathBuf::new(), None).key_of(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(key.unwrap().as_deref(), Some("AYnnoj1r4lMYTs3JP/g7mjGaDCgO"));
     }
 }

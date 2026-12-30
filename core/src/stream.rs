@@ -122,7 +122,7 @@ impl Streams {
 
     fn serve(&self, conn: TcpStream) -> Result<()> {
         let mut out = conn;
-        let Some(head) = read_head(&mut out)? else {
+        let Some((head, _)) = read_head(&mut out)? else {
             return respond(&mut out, "431 Request Header Fields Too Large", &[]);
         };
         let head = String::from_utf8_lossy(&head);
@@ -190,14 +190,18 @@ impl Streams {
     }
 }
 
-/// A request's head, up to the blank line after it, read within `HEAD_WAIT`
-/// in all: none (`None`) if it is longer than `HEAD_MAX`. A request for a
-/// file has no body, so nothing after it is wanted.
-fn read_head(conn: &mut TcpStream) -> Result<Option<Vec<u8>>> {
+/// A request's head, up to the blank line after it, and what of its body
+/// came with it, read within `HEAD_WAIT` in all: none (`None`) if it is
+/// longer than `HEAD_MAX`.
+pub(crate) fn read_head(conn: &mut TcpStream) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
     let started = Instant::now();
     let mut head = Vec::new();
     let mut buf = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") && !head.windows(2).any(|w| w == b"\n\n") {
+    let end = loop {
+        let blank = |line: &[u8]| head.windows(line.len()).position(|w| w == line).map(|at| at + line.len());
+        if let Some(end) = blank(b"\r\n\r\n").or_else(|| blank(b"\n\n")) {
+            break end;
+        }
         if head.len() > HEAD_MAX {
             return Ok(None);
         }
@@ -209,9 +213,10 @@ fn read_head(conn: &mut TcpStream) -> Result<Option<Vec<u8>>> {
             anyhow::bail!("hung up part way");
         }
         head.extend_from_slice(&buf[..n]);
-    }
+    };
     conn.set_read_timeout(Some(Duration::from_secs(30)))?;
-    Ok(Some(head))
+    let body = head.split_off(end);
+    Ok(Some((head, body)))
 }
 
 /// Bytes `start..=end` of the file, waiting for the download where they
@@ -243,7 +248,7 @@ fn copy_growing(stream: &Stream, start: u64, end: u64, out: &mut TcpStream) -> R
     Ok(())
 }
 
-fn respond(out: &mut TcpStream, status: &str, headers: &[(&str, String)]) -> Result<()> {
+pub(crate) fn respond(out: &mut TcpStream, status: &str, headers: &[(&str, String)]) -> Result<()> {
     let mut head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));

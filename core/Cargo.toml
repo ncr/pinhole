@@ -18,12 +18,14 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 kamadak-exif = "0.6"
 libc = "0.2"
 p256 = { version = "0.13", features = ["ecdsa"] }
+qrcode = { version = "0.14", default-features = false }
 rand = { version = "0.8", features = ["small_rng"] }
 rayon = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "gzip", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.10"
 tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 url = "2"
 pinhole-core = { path = "." }
@@ -45,6 +47,8 @@ image.workspace = true
 kamadak-exif.workspace = true
 # setpriority, for the plugins' workers (workers.rs).
 libc.workspace = true
+# The link that pairs a phone (phone.rs).
+qrcode.workspace = true
 rand.workspace = true
 rayon.workspace = true
 # Nothing in the core fetches with it yet: the URL tickets of sources of

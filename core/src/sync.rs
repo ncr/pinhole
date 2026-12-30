@@ -63,6 +63,7 @@ pub fn list(
     index.stop = Some(stop);
     let listing = source.list(&mut index, progress)?;
     index.remove_unseen()?;
+    index.remove_overdue(now_secs())?;
     let changes = std::mem::take(&mut index.changes);
     match &listing.token {
         Some(token) => db::set_meta(conn, "change_token", token)?,
@@ -81,6 +82,7 @@ pub fn follow(source: &dyn Source, conn: &mut Connection) -> Result<SyncReport> 
     let token = db::meta(conn, "change_token").ok_or_else(|| TokenExpired("there is none yet".into()))?;
     let mut index = Index::new(conn);
     let listing = source.changes(&mut index, &token)?;
+    index.remove_overdue(now_secs())?;
     let changes = std::mem::take(&mut index.changes);
     if let Some(token) = &listing.token {
         db::set_meta(conn, "change_token", token)?;
@@ -118,8 +120,7 @@ pub fn catch_up(
 fn finish(conn: &Connection, changes: &Changes) -> Result<()> {
     db::set_meta(conn, "synced_at", &now_secs().to_string())?;
     if changes.visible() {
-        let version: i64 = db::meta(conn, "library_version").and_then(|v| v.parse().ok()).unwrap_or(0) + 1;
-        db::set_meta(conn, "library_version", &version.to_string())?;
+        db::new_version(conn)?;
     }
     Ok(())
 }
@@ -478,6 +479,16 @@ fn average_colour(image: &image::RgbImage) -> u32 {
     }
     let n = n.max(1);
     ((sum[0] / n) << 16 | (sum[1] / n) << 8 | (sum[2] / n)) as u32
+}
+
+/// The thumbnail of a photo that came ahead of its source, kept in the
+/// library under `key`.
+pub fn keep_thumb(library: &Path, key: &str, jpeg: &[u8]) -> Result<db::Thumb> {
+    let image = decode_thumb(jpeg)?.to_rgb8();
+    let path = thumb_path(key);
+    write_beside(&library.join(&path), jpeg)?;
+    let colour = crate::colour::average_in_srgb(average_colour(&image), crate::colour::jpeg_icc(jpeg).as_deref());
+    Ok(db::Thumb { path, width: image.width(), height: image.height(), colour })
 }
 
 /// Written beside the target and renamed, so the window never reads half

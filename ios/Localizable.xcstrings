@@ -1,0 +1,236 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Send photos to %@?": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wysyłać zdjęcia na %@?"
+          }
+        }
+      }
+    },
+    "Pair": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paruj"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anuluj"
+          }
+        }
+      }
+    },
+    "OK": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gotowe"
+          }
+        }
+      }
+    },
+    "Each photo you take goes there at once, and to iCloud as always.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Każde zdjęcie trafi tam od razu, a do iCloud jak zawsze."
+          }
+        }
+      }
+    },
+    "The photo was not saved in Photos": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zdjęcie nie zapisało się w Zdjęciach"
+          }
+        }
+      }
+    },
+    "Without that it does not go to iCloud. Allow Pinhole to add photos in Settings.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bez tego nie trafi do iCloud. Pozwól Pinhole dodawać zdjęcia w Ustawieniach."
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwórz Ustawienia"
+          }
+        }
+      }
+    },
+    "Flash": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lampa błyskowa"
+          }
+        }
+      }
+    },
+    "Pair a computer": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sparuj komputer"
+          }
+        }
+      }
+    },
+    "Pinhole may not use the camera": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinhole nie ma dostępu do aparatu"
+          }
+        }
+      }
+    },
+    "No camera here": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie ma tu aparatu"
+          }
+        }
+      }
+    },
+    "Last photo, in Photos": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ostatnie zdjęcie, w Zdjęciach"
+          }
+        }
+      }
+    },
+    "Take a photo": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zrób zdjęcie"
+          }
+        }
+      }
+    },
+    "Other camera": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drugi aparat"
+          }
+        }
+      }
+    },
+    "On the computer, run `pinhole phone` in a terminal, then point this camera at the code it shows. Both need Tailscale on.": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Na komputerze uruchom `pinhole phone` w terminalu i skieruj ten aparat na kod, który się pokaże. Na obu musi działać Tailscale."
+          }
+        }
+      }
+    },
+    "Computers": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komputery"
+          }
+        }
+      }
+    },
+    "Pair it again": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sparuj ponownie"
+          }
+        }
+      }
+    },
+    "%lld waiting": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Czeka: %lld"
+          }
+        }
+      }
+    },
+    "…": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "…"
+          }
+        }
+      }
+    },
+    "Connected": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Połączony"
+          }
+        }
+      }
+    },
+    "Not reached now": {
+      "localizations": {
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teraz nieosiągalny"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
