@@ -60,4 +60,18 @@ The Xcode project is made of `ios/project.yml` by
 builds the app, runs its tests and takes its screenshots on a simulator, which
 has no camera.
 
+## On your own iPhone
+
+Without Apple's paid membership and without a Mac: `ios/install` takes the
+newest unsigned build of `main` from GitHub, signs it with a free Apple
+account (`plumesign`, of [Impactor](https://github.com/claration/Impactor))
+and installs it over the USB cable. The account that signs need not be the
+phone's own; as `plumesign` signs in to Apple in a way Apple does not
+document, one made for this is safer.
+
+The first time the iPhone asks two things more: Settings, General, VPN &
+Device Management, trust the account; Settings, Privacy & Security, Developer
+Mode, on. Apple lets a free signature stand for seven days. Run `ios/install`
+again before then; the app keeps its pairings.
+
 Not there yet: Live Photos, video, raw.
