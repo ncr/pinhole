@@ -27,8 +27,19 @@ jobs:
           cd ios && xcodegen
       - name: Build for an iPhone, unsigned
         run: >
-          xcodebuild build -quiet -project ios/PinholeCamera.xcodeproj -scheme PinholeCamera
+          xcodebuild build -quiet -configuration Release -project ios/PinholeCamera.xcodeproj -scheme PinholeCamera
           -destination generic/platform=iOS -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO
+      - name: Pack it, for whoever signs it for their own phone
+        run: |
+          mkdir -p ipa/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/PinholeCamera.app ipa/Payload/
+          cd ipa && zip -qry PinholeCamera.ipa Payload
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: PinholeCamera-unsigned
+          path: ipa/PinholeCamera.ipa
+          if-no-files-found: error
+          retention-days: 90
   test:
     name: Tests and a look
     runs-on: macos-latest
