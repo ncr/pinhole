@@ -47,17 +47,21 @@ struct CameraView: View {
         .task { outbox.watchNetwork() }
     }
 
+    private var flashSymbol: String {
+        switch camera.flash {
+        case .on: "bolt.fill"
+        case .off: "bolt.slash.fill"
+        default: "bolt.badge.automatic.fill"
+        }
+    }
+
     private var top: some View {
         HStack {
             if camera.hasFlash {
                 Button {
                     camera.flash = switch camera.flash { case .auto: .on; case .on: .off; default: .auto }
                 } label: {
-                    Image(systemName: switch camera.flash {
-                    case .on: "bolt.fill"
-                    case .off: "bolt.slash.fill"
-                    default: "bolt.badge.automatic.fill"
-                    }).frame(width: 44, height: 44)
+                    Image(systemName: flashSymbol).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Flash")
             }
@@ -115,6 +119,10 @@ struct CameraView: View {
         }
     }
 
+    private static func said(_ zoom: CGFloat) -> String {
+        Double(zoom).formatted(FloatingPointFormatStyle<Double>().precision(.fractionLength(0...1)))
+    }
+
     /// The lens in use is the one last passed; it says the zoom itself.
     private var lenses: some View {
         let used = camera.stops.last { $0 <= camera.zoom + 0.01 } ?? camera.stops.first
@@ -122,7 +130,7 @@ struct CameraView: View {
             ForEach(camera.stops, id: \.self) { stop in
                 Button { camera.set(zoom: stop, smoothly: true) } label: {
                     let on = stop == used
-                    Text((on ? camera.zoom : stop).formatted(.number.precision(.fractionLength(0...1))) + (on ? "×" : ""))
+                    Text(verbatim: Self.said(on ? camera.zoom : stop) + (on ? "×" : ""))
                         .font(.system(size: on ? 14 : 12, weight: .semibold)).monospacedDigit()
                         .foregroundStyle(on ? .yellow : .white)
                         .frame(width: on ? 40 : 32, height: on ? 40 : 32)
