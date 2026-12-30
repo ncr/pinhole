@@ -1051,6 +1051,7 @@ name = "pinhole-core"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "image",
  "kamadak-exif",

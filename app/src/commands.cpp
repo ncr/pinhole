@@ -546,7 +546,7 @@ private:
                     line += dark(y, x) ? (dark(y + 1, x) ? QStringLiteral("█") : QStringLiteral("▀")) : (dark(y + 1, x) ? QStringLiteral("▄") : QStringLiteral(" "));
                 say(QStringLiteral("\033[30;107m%1\033[0m").arg(line));
             }
-            say(QStringLiteral("Point the iPhone's camera at it: photos go to %1 as they are taken").arg(paired.value("name").toString()));
+            say(QStringLiteral("Point the iPhone's camera at it: the page it opens sets the phone up to send its photos to %1").arg(paired.value("name").toString()));
             done();
         });
     }

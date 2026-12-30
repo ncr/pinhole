@@ -17,6 +17,7 @@ final class OutboxTests: XCTestCase {
         let token = String(repeating: "a", count: 64)
         let good = Computer(link: URL(string: "pinhole-camera://pair?name=desk&address=100.64.0.1:8747&token=\(token)")!)
         XCTAssertEqual(good, Computer(name: "desk", address: "100.64.0.1:8747", token: token))
+        XCTAssertEqual(good, Computer(link: URL(string: "http://100.64.0.1:8747/pair#name=desk&address=100.64.0.1:8747&token=\(token)")!))
         XCTAssertEqual(good?.request("GET", "hello").url?.absoluteString, "http://100.64.0.1:8747/hello")
         for bad in ["https://example.com", "pinhole-camera://pair?name=desk", "pinhole-camera://pair?name=desk&address=100.64.0.1:8747&token=short"] {
             XCTAssertNil(Computer(link: URL(string: bad)!), bad)

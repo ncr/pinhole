@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pinhole</title>
+<style>
+  :root { color-scheme: light dark; --edge: color-mix(in srgb, currentColor 18%, transparent); }
+  body { font: 17px/1.45 -apple-system, system-ui, sans-serif; margin: 0 auto; max-width: 34rem; padding: 1.5rem 1.25rem 4rem; }
+  h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 .5rem; }
+  ol { padding: 0; list-style: none; counter-reset: step; }
+  li { counter-increment: step; border-top: 1px solid var(--edge); padding: 1rem 0 1rem 2.2rem; position: relative; }
+  li::before { content: counter(step); position: absolute; left: 0; font-weight: 700; opacity: .5; }
+  .copy { display: flex; gap: .75rem; align-items: center; margin-top: .6rem; }
+  .copy input { flex: 1; min-width: 0; font: 15px ui-monospace, monospace; padding: .6rem; border: 1px solid var(--edge); border-radius: 8px; background: none; color: inherit; }
+  button { font: inherit; font-weight: 600; min-width: 6.5rem; min-height: 44px; border: 0; border-radius: 10px; background: #0a6cff; color: #fff; }
+  p.app { border-top: 1px solid var(--edge); padding-top: 1rem; opacity: .75; }
+  [hidden] { display: none; }
+</style>
+<body>
+<main id="steps" hidden>
+  <h1></h1>
+  <p id="lead"></p>
+  <ol></ol>
+  <p class="app"><a id="app"></a></p>
+</main>
+<p id="none" hidden></p>
+<script>
+// What lets the phone in is after the #, which a browser sends nobody.
+const given = new URLSearchParams(location.hash.slice(1))
+const [name, address, token] = ['name', 'address', 'token'].map(k => given.get(k) || '')
+const texts = {
+  en: {
+    title: `Photos to ${name}`,
+    lead: `From the iPhone's own Camera, as you close it. Set this up once, in the Shortcuts app.`,
+    steps: [
+      ['Shortcuts → Automation → + → App. Choose Camera, only “Is Closed”, and “Run Immediately”. Next → New Blank Automation.'],
+      ['Add “Find Photos”. Add two filters: “Media Type” is “Image”, and “Creation Date” is in the last 1 hour.'],
+      ['Add “Repeat with Each”. It takes the photos found by itself.'],
+      ['Inside the repeat add “Get Contents of URL”. As the URL, paste:', `http://${address}/photo`],
+      ['Open the action’s details (the arrow). Method: PUT. Headers → Add: the key is', 'Authorization'],
+      ['and its text is', `Bearer ${token}`],
+      ['Request Body: File. As the file choose “Repeat Item”. Done.'],
+      [`Take a photo and close the Camera. The first time the iPhone asks whether the automation may read your photos and connect to ${name}: allow it always.`],
+    ],
+    copy: 'Copy', copied: 'Copied', app: 'Pair Pinhole’s camera app instead',
+    none: 'Run “pinhole phone” on the computer and scan its code.',
+  },
+  pl: {
+    title: `Zdjęcia na ${name}`,
+    lead: 'Ze zwykłego Aparatu w iPhonie, gdy go zamkniesz. Ustawiasz to raz, w aplikacji Skróty.',
+    steps: [
+      ['Skróty → Automatyzacja → + → Aplikacja. Wybierz Aparat, tylko „Jest zamykana”, i „Uruchamiaj natychmiast”. Dalej → Nowa pusta automatyzacja.'],
+      ['Dodaj „Znajdź zdjęcia” (Find Photos). Dodaj dwa filtry: typ multimediów to obraz oraz data utworzenia w ciągu ostatniej 1 godziny.'],
+      ['Dodaj „Powtórz z każdym” (Repeat with Each). Samo weźmie znalezione zdjęcia.'],
+      ['Wewnątrz powtarzania dodaj „Pobierz zawartość adresu URL” (Get Contents of URL). Jako adres wklej:', `http://${address}/photo`],
+      ['Rozwiń szczegóły tej czynności (strzałka). Metoda: PUT. Nagłówki → dodaj: klucz to', 'Authorization'],
+      ['a jego tekst to', `Bearer ${token}`],
+      ['Treść żądania: Plik. Jako plik wybierz „Powtarzana rzecz” (Repeat Item). Gotowe.'],
+      [`Zrób zdjęcie i zamknij Aparat. Za pierwszym razem iPhone zapyta, czy automatyzacja może czytać zdjęcia i łączyć się z ${name}: pozwól zawsze.`],
+    ],
+    copy: 'Kopiuj', copied: 'Skopiowane', app: 'Zamiast tego sparuj aplikację aparatu Pinhole',
+    none: 'Uruchom „pinhole phone” na komputerze i zeskanuj kod.',
+  },
+}
+const language = navigator.language.startsWith('pl') ? 'pl' : 'en'
+const t = texts[language]
+document.documentElement.lang = language
+const put = (parent, tag, text) => Object.assign(parent.appendChild(document.createElement(tag)), { textContent: text })
+if (name && token && /^[0-9.]+:[0-9]+$/.test(address)) {
+  document.querySelector('h1').textContent = t.title
+  document.getElementById('lead').textContent = t.lead
+  for (const [text, value] of t.steps) {
+    const step = put(document.querySelector('ol'), 'li', text)
+    if (!value) continue
+    const row = put(step, 'div', '')
+    row.className = 'copy'
+    const field = Object.assign(put(row, 'input', ''), { value, readOnly: true })
+    field.setAttribute('aria-label', text)
+    const button = put(row, 'button', t.copy)
+    button.onclick = () => {
+      // Not navigator.clipboard: that is for https pages alone.
+      field.focus()
+      field.setSelectionRange(0, value.length)
+      if (!document.execCommand('copy')) return
+      button.textContent = t.copied
+      setTimeout(() => { button.textContent = t.copy }, 1500)
+    }
+  }
+  Object.assign(document.getElementById('app'), { textContent: t.app, href: `pinhole-camera://pair?${given}` })
+  document.getElementById('steps').hidden = false
+} else {
+  Object.assign(document.getElementById('none'), { textContent: t.none, hidden: false })
+}
+</script>

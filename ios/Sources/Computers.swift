@@ -16,10 +16,12 @@ struct Computer: Codable, Equatable, Identifiable {
         self.token = token
     }
 
-    /// From the link in the code `pinhole phone` shows; nil for any other.
+    /// From the link in the code `pinhole phone` shows, which is a page of the
+    /// computer's, or the link to this app on that page; nil for any other.
     init?(link: URL) {
-        guard link.scheme == "pinhole-camera", link.host() == "pair",
-              let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        let page = link.scheme == "http" && link.path() == "/pair"
+        guard page || (link.scheme == "pinhole-camera" && link.host() == "pair"),
+              let items = URLComponents(string: "?" + ((page ? link.fragment() : link.query()) ?? ""))?.queryItems else { return nil }
         let value = { (name: String) in items.first { $0.name == name }?.value ?? "" }
         self.init(name: value("name"), address: value("address"), token: value("token"))
         guard !name.isEmpty, token.count >= 32, URL(string: "http://\(address)/hello")?.port != nil else { return nil }

@@ -1442,21 +1442,24 @@ fn add(shared: &Shared, params: &Value, reply: &Reply) -> std::result::Result<Va
 /// original in the cache under the key the source will have for it, so it
 /// is never downloaded. Not held up by a round under way, which may be
 /// waiting on the network.
-fn arrive(shared: &Shared, photo: &crate::phone::Photo, body: &mut dyn Read, length: u64) -> Result<crate::phone::Taken> {
+fn arrive(shared: &Shared, photo: Option<&crate::phone::Photo>, body: &mut dyn Read, length: Option<u64>) -> Result<crate::phone::Taken> {
     use crate::phone::Taken;
     use crate::source::{Asset, Kind, Rendition};
     let started = Instant::now();
-    let extension = crate::add::extension(Path::new(&photo.name));
-    let file_type = match extension.as_str() {
-        "heic" => "public.heic",
-        "jpg" => "public.jpeg",
+    // By how it begins, before the rest is taken: a video may be long.
+    let mut begins = [0u8; 12];
+    body.read_exact(&mut begins)?;
+    let file_type = match &begins {
+        [0xff, 0xd8, 0xff, ..] => "public.jpeg",
+        [_, _, _, _, b'f', b't', b'y', b'p', brand @ ..] if matches!(brand, b"heic" | b"heix" | b"mif1" | b"msf1" | b"hevc") => "public.heic",
         _ => return Err(anyhow!("neither a HEIC nor a JPEG")),
     };
     let part = Part(part_of(&shared.storage.cache().join("original").join(format!("phone-{:08x}", rand::random::<u32>())), None));
     std::fs::create_dir_all(part.0.parent().expect("the cache"))?;
     let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part.0)?;
-    let got = std::io::copy(body, &mut file)?;
-    if got != length {
+    file.write_all(&begins)?;
+    let got = begins.len() as u64 + std::io::copy(body, &mut file)?;
+    if let Some(length) = length.filter(|&length| length != got) {
         return Err(anyhow!("cut off after {got} of {length} bytes"));
     }
     file.sync_data()?;
@@ -1494,7 +1497,12 @@ fn arrive(shared: &Shared, photo: &crate::phone::Photo, body: &mut dyn Read, len
     std::fs::hard_link(&part.0, &full).or_else(|_| std::fs::copy(&part.0, &full).map(|_| ()))?;
     std::fs::rename(&part.0, place(Want::Original, &key, crate::service::extension(file_type))?)?;
 
-    let size = length as i64;
+    let described = match photo {
+        Some(photo) => photo.clone(),
+        None => crate::phone::Photo::of_file(&full, crate::service::extension(file_type), millis(SystemTime::now()) as i64),
+    };
+    let photo = &described;
+    let size = got as i64;
     let rendition = |want: Want, key: &str, file_type: &str, original: bool| Rendition {
         want,
         name: "phone".into(),
@@ -1535,7 +1543,7 @@ fn arrive(shared: &Shared, photo: &crate::phone::Photo, body: &mut dyn Read, len
     shared.broadcast(sources_event(shared));
     eprintln!(
         "pinholed: {} from the phone: {} KB in {} ms, in the library {} ms later",
-        photo.name, length >> 10, received.as_millis(), (started.elapsed() - received).as_millis()
+        photo.name, got >> 10, received.as_millis(), (started.elapsed() - received).as_millis()
     );
     Ok(Taken::Arrived)
 }

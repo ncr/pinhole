@@ -45,6 +45,7 @@ clap.workspace = true
 image.workspace = true
 # A photo's camera, from the EXIF of its file at hand (sync::read_cameras).
 kamadak-exif.workspace = true
+chrono.workspace = true
 # setpriority, for the plugins' workers (workers.rs).
 libc.workspace = true
 # The link that pairs a phone (phone.rs).

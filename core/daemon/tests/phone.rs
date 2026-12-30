@@ -1,4 +1,5 @@
-//! A photo from the phone, as Pinhole's camera app sends it: in the library
+//! A photo from the phone, as Pinhole's camera app or an automation of the
+//! phone's own sends it: in the library
 //! and announced at once, served from here, and one and the same photo when
 //! the source has it at last (docs/phone.md).
 
@@ -264,6 +265,33 @@ fn a_phones_photo_is_here_at_once_and_is_the_sources_own_later() {
     let original = window.ask("fetch", json!({"asset": "CLOUD-1", "kind": "original"}));
     assert_eq!(std::fs::read(original["result"]["path"].as_str().unwrap()).unwrap(), bytes);
     assert_eq!(request(&address, "PUT /photo", &token, Some((&shot, &bytes))), (200, json!({"state": "had"})));
+
+    // An automation sends the file and nothing else, maybe in chunks; the
+    // page that says how to make one is anyone's, and has no secret in it.
+    image::RgbImage::from_fn(1200, 900, |x, y| image::Rgb([(x % 251) as u8, 90, (y % 241) as u8])).save(&file).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    let chunked = |bytes: &[u8]| {
+        let mut conn = TcpStream::connect(&address).unwrap();
+        write!(conn, "PUT /photo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+        for part in bytes.chunks(10_000) {
+            write!(conn, "{:x}\r\n", part.len()).unwrap();
+            conn.write_all(part).unwrap();
+            write!(conn, "\r\n").unwrap();
+        }
+        write!(conn, "0\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        conn.read_to_string(&mut reply).unwrap();
+        reply
+    };
+    assert!(chunked(&bytes).starts_with("HTTP/1.1 201 "));
+    window.event(5, |e| e["event"] == "library_changed" && e["added"] == 1);
+    assert!(chunked(&bytes).starts_with("HTTP/1.1 200 "));
+    assert_eq!(window.ask("sources", json!({}))["result"]["sources"][0]["count"], 2);
+    let mut conn = TcpStream::connect(&address).unwrap();
+    write!(conn, "GET /pair HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut page = String::new();
+    conn.read_to_string(&mut page).unwrap();
+    assert!(page.starts_with("HTTP/1.1 200 ") && page.contains("Shortcuts") && !page.contains(&token));
 
     // Forgotten, the phone is let in no more.
     assert_eq!(window.ask("forget_phone", json!({}))["ok"], true);
