@@ -29,7 +29,7 @@ its file is left as it was. Nothing is synced into it (no rounds, the source nei
 followed nor watched: `rounds` names no source), nothing of the cache is
 evicted (the shared service's to do), and a window asking it to change
 anything (`set_source`, `remove_source`, `sign_in`, `submit_code`,
-`sign_out`, `add`, `set_favorite`, `set_storage`, `plugins_changed`) is
+`sign_out`, `add`, `take_back`, `set_favorite`, `set_storage`, `plugins_changed`) is
 answered `read_only`.
 A library of another source than the settings' (pinhole-fake's) has
 nothing fetched either (`other_source`); a copy of that source's own has
@@ -87,6 +87,7 @@ service tripped over (a panic, a bug): the rest go on.
 | `workers` | | `workers`: the plugins' workers it runs or would, as the `workers` event; see Workers |
 | `sync` | | `{}`: look for changes in the source now rather than at the next round |
 | `add` | `files`: absolute paths of photos, videos or folders of them; `source`: the source they were dropped on (`other_source` when another is shown now) | how each went, once all are done; meanwhile `adding` events to this window (see Adding) |
+| `take_back` | `assets` (ids as `add` answered them) and `source` (the one they were added to) | `taken_back`: how many; see Adding |
 | `set_favorite` | `assets` (ids from the index), `favorite` (true or false), and `source` (the id of the source they are of, optional) | `changed`: how many were not so already; see Favourites |
 | `sources` | | every source added whose kind is on, as the `sources` event |
 | `kinds` | | every kind of source, as the `kinds` event |
@@ -497,6 +498,19 @@ source does not take), `too_large`, `over_quota` (iCloud storage is full),
 `failed` (anything else, in the message). The request itself fails with
 `unsupported` when nothing is shown, and `bad_request` without `files`.
 `pinhole add <files>` does the same from a terminal.
+
+**Taken back.** `take_back` undoes an `add`: for a program whose photos go
+into the library as they are made, such as a camera, and which lets a
+person throw one away. iCloud moves the photo to Recently Deleted
+(`isDeleted` on its record, as icloud.com does), a folder's goes to this
+computer's trash; nothing is ever erased for good. Only what `add` put
+there can go: the index keeps those ids (`additions`, kept too when the
+library is made again), a `duplicate` is not among them, and when any id
+asked for is not, the answer is `not_added` and nothing goes. `other_source`
+when the source named is not the one shown; `unsupported` from a source that
+cannot; `needs_sign_in` or `unavailable` when it could not be reached, to be
+asked again. The photo leaves the library at once. No window offers this;
+`pinhole take-back --source <id> <asset>...` asks it from a terminal.
 
 ## Favourites
 

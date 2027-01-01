@@ -50,6 +50,11 @@ With no command, the window opens. A command asks the Pinhole service
   add [--source <id>] <file>... [--json]
                          add photos and videos, or folders of them, to the
                          source shown; with --source, only if it is that one
+  take-back --source <id> [--json] [--] <id>...
+                         take back photos that `add` put there (the ids and
+                         the source its --json says), and no others: from
+                         iCloud to Recently Deleted, from a folder to the
+                         trash
   recent [--count <n>] [--follow]
                          the photos added most lately, newest first, as JSON
   export [--to <folder>] [--json] [--] <id>...
@@ -75,7 +80,7 @@ With no command, the window opens. A command asks the Pinhole service
   help                   this
 )";
 
-const QStringList kCommands = {"status", "sources", "show", "remove", "sign-in", "sign-out", "sync", "add", "phone", "storage",
+const QStringList kCommands = {"status", "sources", "show", "remove", "sign-in", "sign-out", "sync", "add", "take-back", "phone", "storage",
                                "recent", "export", "copy", "help"};
 
 void say(const QString &line) {
@@ -137,6 +142,8 @@ public:
             sync();
         else if (name == "add" && !rest.isEmpty())
             add(rest);
+        else if (name == "take-back" && !rest.isEmpty())
+            takeBack(rest);
         else if (name == "phone" && (rest.isEmpty() || rest == QStringList{"--forget"}))
             phone(!rest.isEmpty());
         else if (name == "storage")
@@ -444,8 +451,8 @@ private:
     }
 
     // --json: a line {"progress", "done", "total", "file"} as each file goes
-    // (progress of all of them, 0 to 1), then {"place", "files"} with the
-    // service's answer for each (docs/service.md, Adding): for what drops
+    // (progress of all of them, 0 to 1), then {"place", "source", "files"}
+    // with the service's answer for each (docs/service.md, Adding): for what drops
     // files without a window, as Omarchy's bar does.
     void add(const QStringList &args) {
         QStringList files;
@@ -521,10 +528,37 @@ private:
                 const QJsonObject source = m_service.source();
                 const QString place = source.value("kind").toString() == QLatin1String("icloud")
                                           ? QStringLiteral("iCloud") : source.value("name").toString();
-                say(QString::fromUtf8(QJsonDocument(QJsonObject{{"place", place}, {"files", answers}})
+                say(QString::fromUtf8(QJsonDocument(QJsonObject{{"place", place}, {"source", result.value("source")}, {"files", answers}})
                                           .toJson(QJsonDocument::Compact)));
             }
             done(failed ? 1 : 0);
+        });
+    }
+
+    void takeBack(const QStringList &args) {
+        QJsonArray ids;
+        QString source;
+        bool options = true;
+        for (int i = 0; i < args.size(); ++i) {
+            if (options && args[i] == QLatin1String("--"))
+                options = false;
+            else if (options && args[i] == QLatin1String("--json"))
+                m_json = true;
+            else if (options && args[i] == QLatin1String("--source") && i + 1 < args.size())
+                source = args[++i];
+            else if (options && args[i].startsWith(QLatin1Char('-')))
+                return usage();
+            else
+                ids.append(args[i]);
+        }
+        if (ids.isEmpty() || source.isEmpty())
+            return usage();
+        call("take_back", {{"assets", ids}, {"source", source}}, [this](const QJsonObject &result) {
+            if (m_json)
+                say(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)));
+            else
+                say(QStringLiteral("Taken back: %1").arg(result.value("taken_back").toInt()));
+            done();
         });
     }
 

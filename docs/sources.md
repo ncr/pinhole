@@ -76,6 +76,11 @@ downloaded and a folder's are made from the photo.
   `upload.rs`). An `AddError` says why one cannot be added; the library
   hears of what was added at the next round, as of any other change.
 
+- `take_back(index, ids)`: undo an `add`, to where a person can still get
+  the photo: iCloud's Recently Deleted (pinhole-icloud's `flags.rs`), the
+  trash. The core asks it only for what was added from here (docs/service.md,
+  Adding). None by default.
+
 **A phone's photos** come before the source has them ([phone.md](phone.md)):
 
 - `key_of(file)`: the key the source will have for that original, so that
@@ -83,11 +88,11 @@ downloaded and a folder's are made from the photo.
   phone's photos do not come to this source, and one added here shows only
   once the source has it.
 
-**Favourites** are the one thing besides adding that a window changes:
+**Favourites** and edits are all besides adding that a window changes:
 
 - `set_favorite(index, ids, favorite)`: make these assets favourites, or
   not, where the source keeps that. iCloud sets `isFavorite` on each
-  CPLAsset (pinhole-icloud's `favorite.rs`, with the change tags in
+  CPLAsset (pinhole-icloud's `flags.rs`, with the change tags in
   `icloud_assets`, which it updates); a folder keeps them in its library
   (`folder_favorites`) and puts them back on its assets each time it
   describes them. The core sets `assets.favorite` once it has worked. A

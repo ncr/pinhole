@@ -1,4 +1,5 @@
-//! Favourites as icloud.com sets them: `isFavorite` on each CPLAsset, by a
+//! Favourites and deletions as icloud.com makes them: `isFavorite` or
+//! `isDeleted` (to Recently Deleted) on each CPLAsset, by a
 //! `records/modify` with the change tag the asset was last read with. One
 //! changed since (on the iPhone, say) is refused with CONFLICT, looked up
 //! for its tag now and tried once more. The change then comes down the
@@ -12,11 +13,29 @@ use crate::cloudkit::PhotosClient;
 /// Assets to one request: CloudKit takes 200 operations at most.
 pub const MODIFY_ASSETS: usize = 100;
 
-/// Make these assets (record name, change tag as the index has it)
-/// favourites, or not: their new change tags, or an error naming the first
+/// What is set or not on an asset.
+#[derive(Debug, Clone, Copy)]
+pub enum Flag {
+    Favorite,
+    /// In Recently Deleted, from where a person can take it back for 30 days
+    /// or so. Erasing one for good (`isExpunged`) is never done from here.
+    Deleted,
+}
+
+impl Flag {
+    fn field(self) -> &'static str {
+        match self {
+            Flag::Favorite => "isFavorite",
+            Flag::Deleted => "isDeleted",
+        }
+    }
+}
+
+/// Set a flag of these assets (record name, change tag as the index has
+/// it), or take it off: their new change tags, or an error naming the first
 /// iCloud would not change.
-pub fn set(client: &mut PhotosClient, assets: &[(String, Option<String>)], favorite: bool) -> Result<Vec<(String, String)>> {
-    let fields = json!({"isFavorite": {"value": i64::from(favorite)}});
+pub fn set(client: &mut PhotosClient, assets: &[(String, Option<String>)], flag: Flag, on: bool) -> Result<Vec<(String, String)>> {
+    let fields = json!({flag.field(): {"value": i64::from(on)}});
     let mut changed = Vec::with_capacity(assets.len());
     for chunk in assets.chunks(MODIFY_ASSETS) {
         let records: Vec<(&str, Option<&str>)> = chunk.iter().map(|(n, t)| (n.as_str(), t.as_deref())).collect();
@@ -73,8 +92,8 @@ mod tests {
     use crate::auth::FixedSession;
     use crate::session::Session;
 
-    /// CloudKit as far as favourites go: records with a change tag and
-    /// `isFavorite`, which `records/modify` changes only with the tag they
+    /// CloudKit as far as one flag goes: records with a change tag and that
+    /// flag, which `records/modify` changes only with the tag they
     /// have now, and `records/lookup` tells. Every request is noted.
     struct FakeCloudKit {
         records: HashMap<String, (u32, i64)>,
@@ -100,7 +119,7 @@ mod tests {
                             "recordName": name, "serverErrorCode": "CONFLICT", "reason": "record changed"
                         })),
                         Some(state) => {
-                            *state = (state.0 + 1, r["fields"]["isFavorite"]["value"].as_i64().unwrap());
+                            *state = (state.0 + 1, r["fields"].as_object().unwrap().values().next().unwrap()["value"].as_i64().unwrap());
                             records.push(record(name, *state));
                         }
                     }
@@ -164,7 +183,7 @@ mod tests {
         let mut client = client(fake.clone());
         // A2 was changed on the iPhone since the index read it at t4.
         let assets = [("A1".to_owned(), Some("t1".to_owned())), ("A2".to_owned(), Some("t4".to_owned()))];
-        let mut tags = set(&mut client, &assets, true).unwrap();
+        let mut tags = set(&mut client, &assets, Flag::Favorite, true).unwrap();
         tags.sort();
         assert_eq!(tags, [("A1".to_owned(), "t2".to_owned()), ("A2".to_owned(), "t6".to_owned())]);
         {
@@ -185,14 +204,25 @@ mod tests {
         }
         // And back, with the new tags.
         let assets: Vec<(String, Option<String>)> = tags.into_iter().map(|(n, t)| (n, Some(t))).collect();
-        set(&mut client, &assets, false).unwrap();
+        set(&mut client, &assets, Flag::Favorite, false).unwrap();
         assert_eq!(fake.lock().unwrap().records["A1"], (3, 0));
+    }
+
+    #[test]
+    fn one_just_added_is_deleted_without_a_tag_known_here_to_recently_deleted_only() {
+        let fake = Arc::new(Mutex::new(FakeCloudKit { records: HashMap::from([("NEW".to_owned(), (3, 0))]), requests: Vec::new() }));
+        set(&mut client(fake.clone()), &[("NEW".to_owned(), None)], Flag::Deleted, true).unwrap();
+        let fake = fake.lock().unwrap();
+        assert_eq!(fake.records["NEW"], (4, 1));
+        for (path, body) in fake.requests.iter().filter(|(p, _)| p.ends_with("records/modify")) {
+            assert_eq!(body["operations"][0]["record"]["fields"], json!({"isDeleted": {"value": 1}}), "{path}");
+        }
     }
 
     #[test]
     fn an_asset_icloud_does_not_have_is_an_error() {
         let fake = Arc::new(Mutex::new(FakeCloudKit { records: HashMap::new(), requests: Vec::new() }));
-        let e = set(&mut client(fake), &[("GONE".to_owned(), Some("t1".to_owned()))], true).unwrap_err();
+        let e = set(&mut client(fake), &[("GONE".to_owned(), Some("t1".to_owned()))], Flag::Favorite, true).unwrap_err();
         assert!(format!("{e}").contains("GONE"), "{e}");
     }
 }

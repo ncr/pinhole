@@ -17,6 +17,7 @@ use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::{json, Value};
 
+use crate::add::Added;
 use crate::kinds::{Kinds, SignedIn};
 use crate::source::{FetchError, Health, Heard, Source, Stored, Ticket, Unsupported, Want, Watch};
 use crate::storage::Storage;
@@ -84,8 +85,8 @@ pub struct Config {
 }
 
 /// What a window may not ask of a service of a library given (Config::given).
-const CHANGES: [&str; 12] =
-    ["pair_phone", "forget_phone", "set_source", "remove_source", "sign_out", "sign_in", "submit_code", "add", "set_favorite", "set_edit", "set_storage", "plugins_changed"];
+const CHANGES: [&str; 13] =
+    ["pair_phone", "forget_phone", "set_source", "remove_source", "sign_out", "sign_in", "submit_code", "add", "take_back", "set_favorite", "set_edit", "set_storage", "plugins_changed"];
 
 /// Where to answer one request.
 #[derive(Clone)]
@@ -1274,6 +1275,10 @@ fn talk(shared: Arc<Shared>, stream: UnixStream, out: Arc<Window>) -> Result<()>
                     Err((code, message)) => reply.send(Err((code, message))),
                 });
             }
+            Some("take_back") => {
+                let (shared, params) = (shared.clone(), request["params"].clone());
+                std::thread::spawn(move || reply.send(take_back(&shared, &params)));
+            }
             // A second or so for iCloud: in turn, off this connection's
             // thread.
             Some("set_favorite") => {
@@ -1429,10 +1434,11 @@ fn add(shared: &Shared, params: &Value, reply: &Reply) -> std::result::Result<Va
             sent_before += addition.size();
             // Had by the source all along, its own is here or will be; not added,
             // it is not in the library.
-            if let Some(id) = ahead_of.recv().ok().flatten() {
-                if !matches!(&outcome, Ok(added) if !added.duplicate) {
-                    take_back(shared, &id);
-                }
+            let here = ahead_of.recv().ok().flatten();
+            match (&outcome, &here) {
+                (Ok(Added { id: Some(added), duplicate: false, .. }), _) => remember(shared, &id, added, here.as_deref()),
+                (Ok(Added { duplicate: false, .. }), _) | (_, None) => {}
+                (_, Some(here)) => take_out(shared, here),
             }
             match outcome {
                 Ok(added) => {
@@ -1531,10 +1537,10 @@ fn ahead(shared: &Shared, source: &dyn Source, addition: &crate::add::Addition) 
 
 /// A photo put in the library ahead of its source (`ahead`), which did not
 /// take it.
-fn take_back(shared: &Shared, id: &str) {
+fn take_out(shared: &Shared, id: &str) {
     let _still = shared.storage.library_moving.read().unwrap_or_else(PoisonError::into_inner);
     let gone = crate::db::open(&shared.storage.library().join("library.sqlite")).and_then(|mut db| {
-        Ok(crate::db::take_back(&mut db, id)?.then(|| library_version(&db)))
+        Ok(crate::db::take_out(&mut db, id)?.then(|| library_version(&db)))
     });
     match gone {
         Ok(Some(version)) => {
@@ -1542,8 +1548,70 @@ fn take_back(shared: &Shared, id: &str) {
             shared.broadcast(sources_event(shared));
         }
         Ok(None) => {}
-        Err(e) => eprintln!("pinholed: taking {id} back: {e:#}"),
+        Err(e) => eprintln!("pinholed: taking {id} out: {e:#}"),
     }
+}
+
+/// Note an asset added from here to the source named, so that it can be
+/// taken back; `ahead` is what it was here under meanwhile.
+fn remember(shared: &Shared, source: &str, asset: &str, ahead: Option<&str>) {
+    let _still = shared.storage.library_moving.read().unwrap_or_else(PoisonError::into_inner);
+    let path = shared.storage.library().join("library.sqlite");
+    // Another shown since, or none made yet: it stays where it was added.
+    if shared.source().id() != source || !path.exists() {
+        return;
+    }
+    let noted = crate::db::open(&path).and_then(|db| {
+        db.execute("INSERT OR REPLACE INTO additions (asset_id, ahead) VALUES (?1, ?2)", params![asset, ahead])?;
+        Ok(())
+    });
+    if let Err(e) = noted {
+        eprintln!("pinholed: noting {asset} as added: {e:#}");
+    }
+}
+
+/// Take back photos added from here (`assets`, as `add` answered them) to
+/// `source`, which must be the one shown: the source keeps them where a
+/// person can still get them (`Source::take_back`). Any other photo is
+/// refused, `not_added`, and then none goes.
+fn take_back(shared: &Shared, params: &Value) -> std::result::Result<Value, (&'static str, String)> {
+    let ids: Vec<String> = params["assets"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let (false, Some(asked)) = (ids.is_empty(), params["source"].as_str()) else {
+        return Err(("bad_request", "take_back needs assets and their source".into()));
+    };
+    let _still = shared.storage.library_moving.read().unwrap_or_else(PoisonError::into_inner);
+    let source = shared.source();
+    let path = shared.storage.library().join("library.sqlite");
+    let unavailable = |e: anyhow::Error| ("unavailable", format!("{e:#}"));
+    if source.id() != asked || !path.exists() {
+        return Err(("other_source", format!("{asked} is not the source shown")));
+    }
+    let mut db = crate::db::open(&path).map_err(unavailable)?;
+    if crate::db::meta(&db, "source").as_deref() != Some(asked) {
+        return Err(("other_source", format!("{asked} is not the source shown")));
+    }
+    for id in &ids {
+        if db.query_row("SELECT 1 FROM additions WHERE asset_id = ?1", [id], |_| Ok(())).is_err() {
+            return Err(("not_added", format!("{id} was not added from here")));
+        }
+    }
+    if let Err(e) = source.take_back(&db, &ids) {
+        eprintln!("pinholed: take_back: {e:#}");
+        return Err(match e.downcast_ref::<Unsupported>() {
+            Some(u) => ("unsupported", u.0.clone()),
+            None => (shared.failed(&e), format!("{e:#}")),
+        });
+    }
+    shared.reached();
+    crate::db::taken_back(&mut db, &ids).map_err(unavailable)?;
+    eprintln!("pinholed: {} taken back from {}", ids.len(), source.name());
+    shared.broadcast(json!({"event": "library_changed", "version": library_version(&db), "added": 0, "removed": ids.len()}));
+    shared.broadcast(sources_event(shared));
+    let _ = shared.sync_now.lock().unwrap().send(());
+    Ok(json!({"taken_back": ids.len()}))
 }
 
 fn library_version(db: &rusqlite::Connection) -> i64 {

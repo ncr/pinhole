@@ -496,6 +496,14 @@ pub trait Source: Send + Sync {
         Err(crate::add::AddError::new("unsupported", format!("{} cannot be added to", self.name())).into())
     }
 
+    /// Take back assets added from here (`add`'s ids, which the index may
+    /// not have yet), to where a person can still get them: iCloud's
+    /// Recently Deleted, the trash of this computer. Never for good.
+    /// Nothing else of the library is ever asked to go.
+    fn take_back(&self, _index: &rusqlite::Connection, _ids: &[String]) -> Result<()> {
+        Err(Unsupported(format!("{} gives nothing back", self.name())).into())
+    }
+
     /// The key this source will have for the `original` in this file once
     /// it has it (iCloud's: its checksum), by which a photo here ahead of
     /// it (phone.rs) is known when it comes. None, the default: a phone's

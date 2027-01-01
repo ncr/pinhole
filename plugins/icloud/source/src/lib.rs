@@ -12,7 +12,7 @@ pub mod cloudkit;
 pub mod discover;
 pub mod drive;
 pub mod edit;
-pub mod favorite;
+pub mod flags;
 pub mod index;
 pub mod kind;
 pub mod push;
@@ -34,6 +34,7 @@ use pinhole_core::source::{Body, FetchError, Health, Heard, Listing, Source, Sto
 use pinhole_core::sync::now_secs;
 use auth::{FixedSession, ProcessProvider, ProviderError};
 use cloudkit::{Downloader, PhotosClient};
+use flags::Flag;
 use records::{pair_records_with_leftovers, CloudAsset};
 
 /// Download links stop working somewhere under 35 minutes; younger than
@@ -375,13 +376,27 @@ impl Source for IcloudSource {
         Ok(Some(base64::engine::general_purpose::STANDARD.encode(key)))
     }
 
-    /// In iCloud itself, as icloud.com sets them (`favorite`), with the
-    /// change tags the index has; the new ones go back into it, so the next
-    /// change needs no lookup.
     fn carrier(&self) -> Option<&dyn pinhole_core::synced::Carrier> {
         self.account.as_ref().map(|_| self as &dyn pinhole_core::synced::Carrier)
     }
 
+    /// To Recently Deleted, as icloud.com deletes (`flags`). One iCloud has
+    /// only just made is not in the index yet, nor its change tag.
+    fn take_back(&self, index: &Connection, ids: &[String]) -> Result<()> {
+        let mut assets = Vec::with_capacity(ids.len());
+        for id in ids {
+            let tag: Option<Option<String>> = index
+                .query_row("SELECT change_tag FROM icloud_assets WHERE asset_id = ?1", [id], |r| r.get(0))
+                .optional()?;
+            assets.push((id.clone(), tag.flatten()));
+        }
+        self.with(&self.links, |client| flags::set(client, &assets, Flag::Deleted, true))?;
+        Ok(())
+    }
+
+    /// In iCloud itself, as icloud.com sets them (`flags`), with the
+    /// change tags the index has; the new ones go back into it, so the next
+    /// change needs no lookup.
     fn set_favorite(&self, index: &Connection, ids: &[String], favorite: bool) -> Result<()> {
         let mut assets = Vec::with_capacity(ids.len());
         for id in ids {
@@ -391,7 +406,7 @@ impl Source for IcloudSource {
             let Some(tag) = tag else { return Err(anyhow!("iCloud has no record of {id}")) };
             assets.push((id.clone(), tag));
         }
-        let tags = self.with(&self.links, |client| favorite::set(client, &assets, favorite))?;
+        let tags = self.with(&self.links, |client| flags::set(client, &assets, Flag::Favorite, favorite))?;
         let tx = index.unchecked_transaction()?;
         for (id, tag) in &tags {
             tx.execute("UPDATE icloud_assets SET change_tag = ?2 WHERE asset_id = ?1", params![id, tag])?;

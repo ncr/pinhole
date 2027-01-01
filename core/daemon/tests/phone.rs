@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,10 @@ use serde_json::{json, Value};
 
 /// What the cloud has: ids, and their originals' keys.
 static CLOUD: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// What was taken back from it, and whether it is out of reach for that.
+static TAKEN_BACK: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static OFFLINE: AtomicBool = AtomicBool::new(false);
 
 /// What becomes of the next file sent to it, which until then is on its way.
 static SENT: Mutex<Option<Result<Added>>> = Mutex::new(None);
@@ -52,6 +57,15 @@ impl Source for Cloud {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+    /// Everything asked of it together goes, or says why not.
+    fn take_back(&self, _index: &rusqlite::Connection, ids: &[String]) -> Result<()> {
+        if OFFLINE.load(Ordering::SeqCst) {
+            return Err(anyhow::anyhow!("no way there"));
+        }
+        TAKEN_BACK.lock().unwrap().extend(ids.iter().cloned());
+        CLOUD.lock().unwrap().retain(|(id, _)| !ids.contains(id));
+        Ok(())
     }
     fn list(&self, index: &mut Index, _progress: &(dyn Fn(u64, u64) + Sync)) -> Result<Listing> {
         for (id, key) in CLOUD.lock().unwrap().iter() {
@@ -366,6 +380,35 @@ fn a_phones_photo_is_here_at_once_and_is_the_sources_own_later() {
         assert_eq!(window.ask("add", json!({"files": [file]}))["result"]["added"], 1);
         assert_eq!(count(&mut window), 3);
     }
+
+    // What was added from here can be taken back, and only that: nothing
+    // goes when one of those asked for came another way, or while the
+    // cloud is out of reach.
+    let source = window.ask("sources", json!({}))["result"]["current"].clone();
+    let back = |window: &mut Window, assets: Value, source: &Value| window.ask("take_back", json!({"assets": assets, "source": source}));
+    let refused = back(&mut window, json!(["CLOUD-2", "CLOUD-1"]), &source);
+    assert_eq!(refused["error"]["code"], "not_added", "{refused}");
+    assert_eq!(back(&mut window, json!(["CLOUD-2"]), &json!("folder:/else"))["error"]["code"], "other_source");
+    assert_eq!(window.ask("take_back", json!({"assets": ["CLOUD-2"]}))["error"]["code"], "bad_request");
+    OFFLINE.store(true, Ordering::SeqCst);
+    assert_eq!(back(&mut window, json!(["CLOUD-2"]), &source)["error"]["code"], "unavailable");
+    OFFLINE.store(false, Ordering::SeqCst);
+    assert_eq!((count(&mut window), TAKEN_BACK.lock().unwrap().len()), (3, 0));
+    window.heard.clear();
+    assert_eq!(back(&mut window, json!(["CLOUD-2"]), &source)["result"]["taken_back"], 1);
+    window.event(5, gone);
+    assert_eq!(count(&mut window), 2);
+    assert_eq!(back(&mut window, json!(["CLOUD-2"]), &source)["error"]["code"], "not_added");
+
+    // One the cloud has taken and not listed yet, still here ahead of it.
+    image::RgbImage::from_pixel(500, 480, image::Rgb([200, 90, 20])).save(&file).unwrap();
+    *SENT.lock().unwrap() = Some(Ok(Added { id: Some("CLOUD-3".into()), ..Added::default() }));
+    assert_eq!(window.ask("add", json!({"files": [file]}))["result"]["added"], 1);
+    assert_eq!(count(&mut window), 3);
+    assert_eq!(back(&mut window, json!(["CLOUD-3"]), &source)["result"]["taken_back"], 1);
+    round(&mut window);
+    assert_eq!(count(&mut window), 2);
+    assert_eq!(*TAKEN_BACK.lock().unwrap(), ["CLOUD-2", "CLOUD-3"]);
 
     // Forgotten, the phone is let in no more.
     assert_eq!(window.ask("forget_phone", json!({}))["ok"], true);

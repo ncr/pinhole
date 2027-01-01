@@ -7,7 +7,9 @@ Pinhole keeps an index of the whole library on disk (metadata and small
 thumbnails) and fetches everything else from iCloud only when it is looked at,
 dragged or exported, the way Photos on a Mac does with "Optimize Mac Storage".
 It adds to the library: photos and videos dropped on the window go into it
-(uploaded to iCloud, copied into a folder). It never deletes from it. It
+(uploaded to iCloud, copied into a folder). It never deletes from it, except
+that a photo added from this computer can be taken back by what added it
+(`pinhole take-back`), to iCloud's Recently Deleted or the trash. It
 edits a photo only when you ask: Turn and crop (R, K) on an iCloud photo
 changes that photo in iCloud, so your iPhone shows it turned or cropped
 too; Ctrl Z turns it back.

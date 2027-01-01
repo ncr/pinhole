@@ -135,13 +135,13 @@ fn identify(path: &str, format: &str) -> String {
 /// that notes its arguments and runs the real one.
 fn count_magicks(bin: &Path, log: &Path) {
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+    std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
     let Some(real) = std::env::split_paths(&path).map(|dir| dir.join("magick")).find(|p| p.is_file()) else { return };
     std::fs::create_dir_all(bin).unwrap();
     let script = bin.join("magick");
     std::fs::write(&script, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n", log.display(), real.display())).unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
-    std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
 }
 
 fn favourite(library: &Path, id: &str) -> bool {
@@ -400,6 +400,25 @@ fn a_window_meets_the_service_of_a_folder() {
     assert_eq!(owner, format!("folder:{}", photos.display()));
     let red = window.ask("fetch", json!({"asset": "a.jpg", "kind": "original"}));
     assert_eq!(red["result"]["path"], json!(photos.join("a.jpg")), "{red:#}");
+
+    // Added from here and taken back: to the trash, a photo that was there
+    // all along never.
+    let trash = root.join("trash");
+    std::fs::create_dir_all(&trash).unwrap();
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let gio = root.join("bin/gio");
+    std::fs::write(&gio, format!("#!/bin/sh\n[ \"$1 $2\" = 'trash --' ] && shift 2 && mv -- \"$@\" '{}'\n", trash.display())).unwrap();
+    std::fs::set_permissions(&gio, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let desk = root.join("desk.jpg");
+    photo(&desk, [7, 70, 170]);
+    let added = window.ask("add", json!({"files": [desk]}));
+    assert_eq!(added["result"]["files"][0]["asset"], "desk.jpg", "{added:#}");
+    let back = |window: &mut Window, id: &str| window.ask("take_back", json!({"assets": [id], "source": added["result"]["source"]}));
+    assert_eq!(back(&mut window, "a.jpg")["error"]["code"], "not_added");
+    let taken = back(&mut window, "desk.jpg");
+    assert_eq!(taken["result"]["taken_back"], 1, "{taken:#}");
+    assert!(trash.join("desk.jpg").is_file() && !photos.join("desk.jpg").exists());
+    assert!(photos.join("a.jpg").is_file() && desk.is_file());
 
     // A window that asks and asks and never reads: no other waits on it,
     // and it is hung up on.

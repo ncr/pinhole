@@ -131,6 +131,12 @@ fn create(db: &Connection) -> Result<()> {
             asset_id TEXT NOT NULL,
             at INTEGER NOT NULL DEFAULT (unixepoch())
         ) WITHOUT ROWID;
+        -- What was added from here, the only photos that can be taken back
+        -- (service.rs, take_back); ahead: the id it was here under before.
+        CREATE TABLE IF NOT EXISTS additions (
+            asset_id TEXT PRIMARY KEY,
+            ahead TEXT
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);",
     )?;
     db.pragma_update(None, "user_version", SCHEMA)?;
@@ -139,8 +145,9 @@ fn create(db: &Connection) -> Result<()> {
 
 /// A source's tables of what someone chose, which the source itself does
 /// not have and could not list again: kept when the library is made again
-/// (`create`). A folder's favourites (plugins/folder).
-const KEPT: [&str; 1] = ["folder_favorites"];
+/// (`create`). A folder's favourites (plugins/folder), and which photos were
+/// added from here.
+const KEPT: [&str; 2] = ["folder_favorites", "additions"];
 
 /// The index's schema, kept as `PRAGMA user_version`. A writer never
 /// writes one later than its own, and makes one of an earlier again
@@ -197,9 +204,22 @@ pub fn arrive(db: &mut Connection, asset: &Asset, key: &str, thumb: &Thumb, now:
     Ok(true)
 }
 
-/// Take back a photo put here ahead of its source, which did not take it.
+/// A photo added from here that its source has given back: gone at once,
+/// under its own id and the one it was here under ahead of it.
+pub fn taken_back(db: &mut Connection, ids: &[String]) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for id in ids {
+        tx.execute("DELETE FROM assets WHERE id = ?1 OR id = (SELECT ahead FROM additions WHERE asset_id = ?1)", [id])?;
+        tx.execute("DELETE FROM additions WHERE asset_id = ?1", [id])?;
+    }
+    new_version(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Take out a photo put here ahead of its source, which did not take it.
 /// False when it is not waiting any more: the source has it.
-pub fn take_back(db: &mut Connection, id: &str) -> Result<bool> {
+pub fn take_out(db: &mut Connection, id: &str) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.execute("DELETE FROM assets WHERE id = ?1 AND id IN (SELECT asset_id FROM arrivals)", [id])? == 0 {
         return Ok(false);
@@ -523,9 +543,9 @@ mod tests {
         assert!(!arrive(&mut conn, &with_original("late", "p", "o1"), "o1", &thumb("t"), 1000).unwrap());
         // One the source did not take goes again, what the source has stays.
         assert!(arrive(&mut conn, &with_original("sending", "p", "o9"), "o9", &thumb("t"), 1000).unwrap());
-        assert!(take_back(&mut conn, "sending").unwrap());
-        assert!(!take_back(&mut conn, "sending").unwrap());
-        assert!(!take_back(&mut conn, "cloud-1").unwrap());
+        assert!(take_out(&mut conn, "sending").unwrap());
+        assert!(!take_out(&mut conn, "sending").unwrap());
+        assert!(!take_out(&mut conn, "cloud-1").unwrap());
         assert_eq!(ids(&conn), ["cloud-1", "same", "same-edited"]);
         let _ = std::fs::remove_dir_all(&dir);
     }

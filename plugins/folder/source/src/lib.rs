@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
 use rayon::prelude::*;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use pinhole_core::add::{Added, Addition};
 use pinhole_core::db::Index;
@@ -764,6 +764,27 @@ impl Source for FolderSource {
         }
         let names = copy::copy_into(&self.root, addition, sent)?;
         Ok(Added { id: names.into_iter().next(), ..Added::default() })
+    }
+
+    /// Into this computer's trash, a Live Photo's motion with its photo.
+    fn take_back(&self, index: &Connection, ids: &[String]) -> Result<()> {
+        if !self.root.is_dir() {
+            return Err(anyhow!("{} is not there", self.root.display()));
+        }
+        let mut names = ids.to_vec();
+        for id in ids {
+            let live = index.query_row("SELECT name FROM renditions WHERE asset_id = ?1 AND kind = 'live'", [id], |r| r.get(0));
+            names.extend(live.optional()?);
+        }
+        let files: Vec<PathBuf> = names.iter().map(|n| self.root.join(n)).filter(|f| f.symlink_metadata().is_ok()).collect();
+        if files.is_empty() {
+            return Ok(());
+        }
+        let done = std::process::Command::new("gio").arg("trash").arg("--").args(&files).output().context("gio trash")?;
+        if !done.status.success() {
+            return Err(anyhow!("gio trash: {}", String::from_utf8_lossy(&done.stderr).trim()));
+        }
+        Ok(())
     }
 
     /// Kept in the library alone: the files stay as they are.
