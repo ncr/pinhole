@@ -80,7 +80,8 @@ downloaded and a folder's are made from the photo.
 
 - `key_of(file)`: the key the source will have for that original, so that
   the photo is known when the source brings it. None, the default, and the
-  phone's photos do not come to this source.
+  phone's photos do not come to this source, and one added here shows only
+  once the source has it.
 
 **Favourites** are the one thing besides adding that a window changes:
 

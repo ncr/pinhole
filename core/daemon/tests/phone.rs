@@ -1,7 +1,8 @@
 //! A photo from the phone, as Pinhole's camera app or an automation of the
 //! phone's own sends it: in the library
 //! and announced at once, served from here, and one and the same photo when
-//! the source has it at last (docs/phone.md).
+//! the source has it at last (docs/phone.md). And one added from here, which
+//! is the same while it is sent (docs/service.md, Adding).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -11,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use pinhole_core::add::{AddError, Added, Addition};
 use pinhole_core::db::Index;
 use pinhole_core::kinds::{Failure, Kind, Kinds};
 use pinhole_core::service::{self, Config};
@@ -19,6 +21,9 @@ use serde_json::{json, Value};
 
 /// What the cloud has: ids, and their originals' keys.
 static CLOUD: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// What becomes of the next file sent to it, which until then is on its way.
+static SENT: Mutex<Option<Result<Added>>> = Mutex::new(None);
 
 /// A source that has a phone's photos some time after they are taken, as
 /// iCloud does. Its key for a file is its length.
@@ -36,6 +41,17 @@ impl Source for Cloud {
     }
     fn key_of(&self, file: &Path) -> Result<Option<String>> {
         Ok(Some(format!("k{}", file.metadata()?.len())))
+    }
+    fn accepts(&self) -> &'static [&'static str] {
+        &["jpg", "png", "mp4"]
+    }
+    fn add(&self, _addition: &Addition, _sent: &(dyn Fn(u64, u64) + Sync)) -> Result<Added> {
+        loop {
+            if let Some(how) = SENT.lock().unwrap().take() {
+                return how;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     fn list(&self, index: &mut Index, _progress: &(dyn Fn(u64, u64) + Sync)) -> Result<Listing> {
         for (id, key) in CLOUD.lock().unwrap().iter() {
@@ -135,9 +151,18 @@ impl Window {
     }
 
     fn ask(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params);
+        self.answer(id)
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next;
         self.next += 1;
         writeln!(self.out, "{}", json!({"id": id, "method": method, "params": params})).unwrap();
+        id
+    }
+
+    fn answer(&mut self, id: u64) -> Value {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             if let Some(line) = self.line() {
@@ -147,7 +172,7 @@ impl Window {
                 self.heard.push(line);
             }
         }
-        panic!("no answer to {method} within 30 s");
+        panic!("no answer to {id} within 30 s");
     }
 }
 
@@ -292,6 +317,55 @@ fn a_phones_photo_is_here_at_once_and_is_the_sources_own_later() {
     let mut page = String::new();
     conn.read_to_string(&mut page).unwrap();
     assert!(page.starts_with("HTTP/1.1 200 ") && page.contains("Shortcuts") && !page.contains(&token));
+
+    // Added from here: in the library before it is sent, whatever it is
+    // called where it lies, and the cloud's own once that has it.
+    let count = |window: &mut Window| window.ask("sources", json!({}))["result"]["sources"][0]["count"].as_i64().unwrap();
+    let come = |e: &Value| e["event"] == "library_changed" && e["added"] == 1;
+    let gone = |e: &Value| e["event"] == "library_changed" && e["added"] == 0 && e["removed"] == 1;
+    let index = || rusqlite::Connection::open(location.join("library/cloud/me/library.sqlite")).unwrap();
+    let file = root.join("desk 1.jpg");
+    image::RgbImage::from_fn(900, 700, |x, y| image::Rgb([(x % 241) as u8, (y % 251) as u8, 9])).save(&file).unwrap();
+    window.heard.clear();
+    let adding = window.send("add", json!({"files": [file]}));
+    window.event(10, come);
+    assert_eq!(count(&mut window), 3);
+    let (here, taken, width): (String, i64, i64) = index()
+        .query_row("SELECT a.id, a.asset_date, r.width FROM assets a JOIN renditions r ON r.asset_id = a.id AND r.kind = 'original' WHERE filename = 'desk 1.jpg'",
+                   [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!((taken, width), (modified.as_millis() as i64, 900));
+    let original = window.ask("fetch", json!({"asset": here, "kind": "original"}));
+    assert_eq!(std::fs::read(original["result"]["path"].as_str().unwrap()).unwrap(), std::fs::read(&file).unwrap());
+    CLOUD.lock().unwrap().push(("CLOUD-2".into(), format!("k{}", file.metadata().unwrap().len())));
+    *SENT.lock().unwrap() = Some(Ok(Added { id: Some("CLOUD-2".into()), ..Added::default() }));
+    assert_eq!(window.answer(adding)["result"]["added"], 1);
+    round(&mut window);
+    assert_eq!(count(&mut window), 3);
+    let became: String = index().query_row("SELECT asset_id FROM became WHERE was = ?1", [&here], |r| r.get(0)).unwrap();
+    assert_eq!(became, "CLOUD-2");
+
+    // Not taken, or the cloud's all along though not listed here: it goes again.
+    image::RgbImage::from_pixel(640, 480, image::Rgb([9, 90, 200])).save(&file).unwrap();
+    let png = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/series/grain.png");
+    for (file, how) in [(&file, Err(AddError::new("over_quota", "full").into())), (&png, Ok(Added { duplicate: true, ..Added::default() }))] {
+        window.heard.clear();
+        let adding = window.send("add", json!({"files": [file]}));
+        window.event(10, come);
+        *SENT.lock().unwrap() = Some(how);
+        window.answer(adding);
+        window.event(5, gone);
+        assert_eq!(count(&mut window), 3);
+    }
+    // A video waits for the cloud, as does what only says it is a photo.
+    let clip = root.join("clip.mp4");
+    std::fs::write(&clip, b"not looked into here").unwrap();
+    std::fs::write(&file, b"nor is this a picture").unwrap();
+    for file in [&clip, &file] {
+        *SENT.lock().unwrap() = Some(Ok(Added::default()));
+        assert_eq!(window.ask("add", json!({"files": [file]}))["result"]["added"], 1);
+        assert_eq!(count(&mut window), 3);
+    }
 
     // Forgotten, the phone is let in no more.
     assert_eq!(window.ask("forget_phone", json!({}))["ok"], true);

@@ -113,8 +113,8 @@ fn create(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS assets_forget_renditions AFTER DELETE ON assets BEGIN
             DELETE FROM renditions WHERE asset_id = old.id;
         END;
-        -- Photos here ahead of their source (a phone's, phone.rs), each
-        -- until the source has an asset with the same original (its key):
+        -- Photos here ahead of their source (a phone's, phone.rs, and those
+        -- added from here while they are sent, service.rs), each until the source has an asset with the same original (its key):
         -- then that takes its place (Index::put).
         CREATE TABLE IF NOT EXISTS arrivals (
             asset_id TEXT PRIMARY KEY,
@@ -124,6 +124,13 @@ fn create(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS assets_forget_arrivals AFTER DELETE ON assets BEGIN
             DELETE FROM arrivals WHERE asset_id = old.id;
         END;
+        -- What an arrival's id was before the source's took its place, for a
+        -- window showing it then to go on showing it.
+        CREATE TABLE IF NOT EXISTS became (
+            was TEXT PRIMARY KEY,
+            asset_id TEXT NOT NULL,
+            at INTEGER NOT NULL DEFAULT (unixepoch())
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);",
     )?;
     db.pragma_update(None, "user_version", SCHEMA)?;
@@ -185,6 +192,18 @@ pub fn arrive(db: &mut Connection, asset: &Asset, key: &str, thumb: &Thumb, now:
         params![asset.id, thumb.path, thumb.width, thumb.height, thumb.colour],
     )?;
     tx.execute("INSERT INTO arrivals (asset_id, key, arrived_at) VALUES (?1, ?2, ?3)", params![asset.id, key, now])?;
+    new_version(&tx)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Take back a photo put here ahead of its source, which did not take it.
+/// False when it is not waiting any more: the source has it.
+pub fn take_back(db: &mut Connection, id: &str) -> Result<bool> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx.execute("DELETE FROM assets WHERE id = ?1 AND id IN (SELECT asset_id FROM arrivals)", [id])? == 0 {
+        return Ok(false);
+    }
     new_version(&tx)?;
     tx.commit()?;
     Ok(true)
@@ -346,6 +365,7 @@ impl<'a> Index<'a> {
                     let ahead: Option<String> = arrived.query_row([original], |r| r.get(0)).optional()?;
                     if let Some(id) = ahead {
                         tx.execute("DELETE FROM assets WHERE id = ?1", [&id])?;
+                        tx.execute("INSERT OR REPLACE INTO became (was, asset_id) VALUES (?1, ?2)", [&id, &a.id])?;
                         self.changes.removed.push(id);
                     }
                 }
@@ -379,6 +399,7 @@ impl<'a> Index<'a> {
             .prepare("SELECT asset_id FROM arrivals WHERE arrived_at < ?1")?
             .query_map([now - ARRIVAL_WAITS_SECS], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        self.conn.execute("DELETE FROM became WHERE at < ?1", [now - ARRIVAL_WAITS_SECS])?;
         if overdue.is_empty() { Ok(()) } else { self.remove(&overdue) }
     }
 
@@ -492,12 +513,20 @@ mod tests {
         index.put(&[with_original("cloud-1", "k", "o1"), with_original("same", "k", "o2"), with_original("same-edited", "k", "other")]).unwrap();
         assert_eq!(index.changes.added, ["cloud-1"]);
         assert_eq!(index.changes.removed, ["phone-1"]);
+        let became: (String, String) = index.conn.query_row("SELECT was, asset_id FROM became", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(became, ("phone-1".into(), "cloud-1".into()));
         index.remove_overdue(1000 + ARRIVAL_WAITS_SECS).unwrap();
         assert_eq!(ids(index.conn), ["cloud-1", "never", "same", "same-edited"]);
         // Only what never came is given up.
         index.remove_overdue(1001 + ARRIVAL_WAITS_SECS).unwrap();
         assert_eq!(ids(index.conn), ["cloud-1", "same", "same-edited"]);
         assert!(!arrive(&mut conn, &with_original("late", "p", "o1"), "o1", &thumb("t"), 1000).unwrap());
+        // One the source did not take goes again, what the source has stays.
+        assert!(arrive(&mut conn, &with_original("sending", "p", "o9"), "o9", &thumb("t"), 1000).unwrap());
+        assert!(take_back(&mut conn, "sending").unwrap());
+        assert!(!take_back(&mut conn, "sending").unwrap());
+        assert!(!take_back(&mut conn, "cloud-1").unwrap());
+        assert_eq!(ids(&conn), ["cloud-1", "same", "same-edited"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

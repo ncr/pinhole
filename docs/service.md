@@ -456,8 +456,16 @@ what icloud.com does (JPEG, PNG, HEIC, HEIF, TIFF, GIF, WebP, MOV, MP4,
 M4V, up to 500 MB a file), uploaded as icloud.com uploads them
 (api-findings.md, Uploading); a Live Photo goes as its still photo, since
 the web cannot pair the motion with it. Each asset added starts a round,
-so it is in the library (`library_changed`) as soon as the source has it:
-for a folder at once, for iCloud some seconds later.
+so the library has it (`library_changed`) as soon as the source does: for a
+folder at once, for iCloud some seconds later.
+
+Those seconds are not waited for: a JPEG, PNG or HEIC is in the library
+before it is sent, as a phone's photo is ([phone.md](phone.md), One photo,
+not two), up to four photos further than the one being sent, and iCloud's
+own takes its place. One iCloud does not take goes again. Nothing is put
+there ahead while the source is out of reach or wants signing in, nor a
+video. The index says in `became` which id took the place of which for a
+week, so a window showing the photo then goes on showing it.
 
 While it works, the window that asked hears, at most four times a second
 and as each asset starts:

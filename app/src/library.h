@@ -46,6 +46,8 @@ public:
     // (sync::claim): "icloud:me@example.com", "folder:/home/me/Pictures";
     // empty for one that says nothing (pinhole-fake's).
     QString source() const { return m_source; }
+    // The id now of a photo that was here ahead of its source under this one.
+    QByteArray became(const QByteArray &was) const { return m_became.value(was); }
     // Its index says what kind of picture each is (schema 5's subtype).
     bool hasSubtype() const { return m_hasSubtype; }
     // A favourite set from the window, before the index has it
@@ -64,6 +66,7 @@ public:
         m_items.swap(other.m_items);
         m_dir.swap(other.m_dir);
         m_source.swap(other.m_source);
+        m_became.swap(other.m_became);
         std::swap(m_hasSubtype, other.m_hasSubtype);
         ++m_generation;
         ++other.m_generation;
@@ -75,6 +78,7 @@ public:
 private:
     QString m_dir;
     QString m_source;
+    QHash<QByteArray, QByteArray> m_became;
     bool m_hasSubtype = false;
     std::vector<LibraryItem> m_items;
     quint64 m_generation = 0;

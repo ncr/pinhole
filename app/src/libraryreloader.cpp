@@ -112,8 +112,12 @@ void LibraryReloader::reload() {
                               : sourceOf(fresh.dir()) == sourceOf(library->dir());
         read->same = same;
         if (same)
-            for (int i = 0; i < library->count(); ++i)
-                read->moved[size_t(i)] = positions.value(library->at(i).id, -1);
+            for (int i = 0; i < library->count(); ++i) {
+                const QByteArray &id = library->at(i).id;
+                const int now = positions.value(id, -1);
+                // Its source's own by now: the same photo under another id.
+                read->moved[size_t(i)] = now >= 0 ? now : positions.value(fresh.became(id), -1);
+            }
         // A photo whose thumbnail is a new file is drawn afresh.
         read->textures = read->moved;
         for (int i = 0; i < library->count(); ++i)

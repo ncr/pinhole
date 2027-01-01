@@ -70,6 +70,11 @@ bool Library::open(const QString &dir, QString *error) {
         m_source = meta.exec(QStringLiteral("SELECT value FROM meta WHERE key = 'source'")) && meta.next()
                        ? meta.value(0).toString()
                        : QString();
+        m_became.clear();
+        QSqlQuery became(db);
+        if (became.exec(QStringLiteral("SELECT was, asset_id FROM became")))
+            while (became.next())
+                m_became.insert(became.value(0).toString().toUtf8(), became.value(1).toString().toUtf8());
     }
     QSqlDatabase::removeDatabase("library");
     return true;

@@ -2647,6 +2647,34 @@ QtObject {
         QCOMPARE(moves.size(), size_t(2));
     }
 
+    // Shown ahead of its source, then the source's own under another id: the
+    // same photo to whatever shows it.
+    void aPhotoItsSourceHasAtLastIsTheSamePhoto() {
+        QTemporaryDir dir;
+        makeLibrary(dir.path(), {{"a", 1}, {"phone-1", 2}, {"phone-2", 3}});
+        Library library;
+        QString error;
+        QVERIFY(library.open(dir.path(), &error));
+        ThumbnailLoader loader(&library, 1);
+        LibraryReloader reloader(&library, &loader, dir.path());
+        std::vector<int> went;
+        connect(&reloader, &LibraryReloader::reloaded, this,
+                [&](const std::vector<int> &moved, const std::vector<int> &, bool) { went = moved; });
+        QFile::remove(dir.path() + "/library.sqlite");
+        makeLibrary(dir.path(), {{"first", 0}, {"a", 1}, {"cloud-1", 2}});
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "became");
+            db.setDatabaseName(dir.path() + "/library.sqlite");
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TABLE became (was TEXT PRIMARY KEY, asset_id TEXT NOT NULL)"));
+            QVERIFY(q.exec("INSERT INTO became VALUES ('phone-1', 'cloud-1'), ('phone-2', 'deleted-since')"));
+        }
+        QSqlDatabase::removeDatabase("became");
+        reloader.reload();
+        QTRY_COMPARE(went, (std::vector<int>{1, 2, -1}));
+    }
+
     void aPhotoIsReadForWhatItIsWhateverItsNameSays() {
         // iCloud calls a loop's JPEG a HEIC, and the cache names it so.
         QTemporaryDir dir;

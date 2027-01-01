@@ -4,7 +4,7 @@
 //! docs/service.md and docs/sources.md.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1355,8 +1355,10 @@ fn talk(shared: Arc<Shared>, stream: UnixStream, out: Arc<Window>) -> Result<()>
 /// Add the files a window dropped (`files`, absolute paths; folders of
 /// them too) to the source shown, one asset at a time, a Live Photo's two
 /// files as one (`add::gather`). The window hears `adding` as it goes, and
-/// how each asset went in the answer. Each asset added starts a round, so
-/// it shows as soon as the source has it.
+/// how each asset went in the answer. A photo shows at once, ahead of a
+/// source that has it only once it is sent (`ahead`), and goes again if it
+/// could not be added. Each asset added starts a round, so the source's own
+/// is here as soon as the source has it.
 fn add(shared: &Shared, params: &Value, reply: &Reply) -> std::result::Result<Value, (&'static str, String)> {
     let files: Vec<PathBuf> = params["files"]
         .as_array()
@@ -1392,45 +1394,69 @@ fn add(shared: &Shared, params: &Value, reply: &Reply) -> std::result::Result<Va
     let _one_at_a_time = shared.adding.lock().unwrap();
     let mut sent_before = 0u64;
     let said = Mutex::new(std::time::Instant::now() - Duration::from_secs(1));
-    for (i, addition) in additions.iter().enumerate() {
-        reply.event(progress(i, Some(&addition.file), sent_before));
-        let mut result = json!({"file": addition.file, "files": addition.files().collect::<Vec<_>>()});
-        let outcome = if accepts.contains(&crate::add::extension(&addition.file).as_str()) {
-            source.add(addition, &|sent, _| {
-                // At most four times a second.
-                let mut said = said.lock().unwrap();
-                if said.elapsed() >= Duration::from_millis(250) {
-                    *said = std::time::Instant::now();
-                    reply.event(progress(i, Some(&addition.file), sent_before + sent));
+    // Beside the sending, which may be slow, and only a few photos further
+    // than it: what then cannot be sent is not all here to go again.
+    std::thread::scope(|scope| {
+        let (here, ahead_of) = mpsc::sync_channel(AHEAD);
+        let (placing, chosen) = (source.clone(), &additions);
+        scope.spawn(move || {
+            for addition in chosen {
+                let id = ahead(shared, &*placing, addition).unwrap_or_else(|e| {
+                    eprintln!("pinholed: {} ahead of {}: {e:#}", addition.file.display(), placing.name());
+                    None
+                });
+                if here.send(id).is_err() {
+                    return;
                 }
-            })
-        } else {
-            let name = addition.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            Err(crate::add::AddError::new("unsupported", format!("{} does not take {name}", source.name())).into())
-        };
-        sent_before += addition.size();
-        match outcome {
-            Ok(added) => {
-                result["state"] = json!(if added.duplicate { "duplicate" } else { "added" });
-                result["asset"] = json!(added.id);
-                if let Some(note) = added.note {
-                    result["note"] = json!(note);
+            }
+        });
+        for (i, addition) in additions.iter().enumerate() {
+            reply.event(progress(i, Some(&addition.file), sent_before));
+            let mut result = json!({"file": addition.file, "files": addition.files().collect::<Vec<_>>()});
+            let outcome = if accepts.contains(&crate::add::extension(&addition.file).as_str()) {
+                source.add(addition, &|sent, _| {
+                    // At most four times a second.
+                    let mut said = said.lock().unwrap();
+                    if said.elapsed() >= Duration::from_millis(250) {
+                        *said = std::time::Instant::now();
+                        reply.event(progress(i, Some(&addition.file), sent_before + sent));
+                    }
+                })
+            } else {
+                let name = addition.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                Err(crate::add::AddError::new("unsupported", format!("{} does not take {name}", source.name())).into())
+            };
+            sent_before += addition.size();
+            // Had by the source all along, its own is here or will be; not added,
+            // it is not in the library.
+            if let Some(id) = ahead_of.recv().ok().flatten() {
+                if !matches!(&outcome, Ok(added) if !added.duplicate) {
+                    take_back(shared, &id);
                 }
-                shared.reached();
-                let _ = shared.sync_now.lock().unwrap().send(());
             }
-            Err(e) => {
-                eprintln!("pinholed: add {}: {e:#}", addition.file.display());
-                let code = match e.downcast_ref::<crate::add::AddError>() {
-                    Some(a) => a.code,
-                    None => shared.failed(&e),
-                };
-                result["state"] = json!("failed");
-                result["error"] = json!({"code": code, "message": format!("{e:#}")});
+            match outcome {
+                Ok(added) => {
+                    result["state"] = json!(if added.duplicate { "duplicate" } else { "added" });
+                    result["asset"] = json!(added.id);
+                    if let Some(note) = added.note {
+                        result["note"] = json!(note);
+                    }
+                    shared.reached();
+                    let _ = shared.sync_now.lock().unwrap().send(());
+                }
+                Err(e) => {
+                    eprintln!("pinholed: add {}: {e:#}", addition.file.display());
+                    let code = match e.downcast_ref::<crate::add::AddError>() {
+                        Some(a) => a.code,
+                        None => shared.failed(&e),
+                    };
+                    result["state"] = json!("failed");
+                    result["error"] = json!({"code": code, "message": format!("{e:#}")});
+                }
             }
+            results.push(result);
         }
-        results.push(result);
-    }
+    });
     reply.event(progress(total, None, bytes));
     let count = |state: &str| results.iter().filter(|r| r["state"] == state).count();
     Ok(json!({"source": id, "added": count("added"), "duplicates": count("duplicate"), "failed": count("failed"), "files": results}))
@@ -1438,25 +1464,16 @@ fn add(shared: &Shared, params: &Value, reply: &Reply) -> std::result::Result<Va
 
 /// A photo a phone sends as it takes it (phone.rs), in the library at
 /// once, ahead of the source shown, which has it later by way of the
-/// phone's own iCloud: until then as the source will describe it, its
-/// original in the cache under the key the source will have for it, so it
-/// is never downloaded. Not held up by a round under way, which may be
-/// waiting on the network.
+/// phone's own iCloud (`place`), so it is never downloaded. Not held up by a
+/// round under way, which may be waiting on the network.
 fn arrive(shared: &Shared, photo: Option<&crate::phone::Photo>, body: &mut dyn Read, length: Option<u64>) -> Result<crate::phone::Taken> {
     use crate::phone::Taken;
-    use crate::source::{Asset, Kind, Rendition};
     let started = Instant::now();
     // By how it begins, before the rest is taken: a video may be long.
     let mut begins = [0u8; 12];
     body.read_exact(&mut begins)?;
-    let file_type = match &begins {
-        [0xff, 0xd8, 0xff, ..] => "public.jpeg",
-        [_, _, _, _, b'f', b't', b'y', b'p', brand @ ..] if matches!(brand, b"heic" | b"heix" | b"mif1" | b"msf1" | b"hevc") => "public.heic",
-        _ => return Err(anyhow!("neither a HEIC nor a JPEG")),
-    };
-    let part = Part(part_of(&shared.storage.cache().join("original").join(format!("phone-{:08x}", rand::random::<u32>())), None));
-    std::fs::create_dir_all(part.0.parent().expect("the cache"))?;
-    let mut file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part.0)?;
+    let file_type = photo_type(&begins).filter(|&t| t != "public.png").ok_or_else(|| anyhow!("neither a HEIC nor a JPEG"))?;
+    let (part, mut file) = arriving(shared)?;
     file.write_all(&begins)?;
     let got = begins.len() as u64 + std::io::copy(body, &mut file)?;
     if let Some(length) = length.filter(|&length| length != got) {
@@ -1464,10 +1481,108 @@ fn arrive(shared: &Shared, photo: Option<&crate::phone::Photo>, body: &mut dyn R
     }
     file.sync_data()?;
     let received = started.elapsed();
+    let photo = match photo {
+        Some(photo) => photo.clone(),
+        None => crate::phone::Photo::of_file(&part.0, extension(file_type), millis(SystemTime::now()) as i64),
+    };
+    let taken = place(shared, None, part, file_type, &photo)?;
+    if taken == Taken::Arrived {
+        eprintln!(
+            "pinholed: {} from the phone: {} KB in {} ms, in the library {} ms later",
+            photo.name, got >> 10, received.as_millis(), (started.elapsed() - received).as_millis()
+        );
+    }
+    Ok(taken)
+}
 
+/// How many photos being added are made ready to show further than the one
+/// being sent.
+const AHEAD: usize = 4;
+
+/// A photo about to be sent to its source, in the library until the source
+/// has it: its id here. None where there is no need (a folder has it as
+/// soon as it is copied) or no way (a video, a source out of reach).
+fn ahead(shared: &Shared, source: &dyn Source, addition: &crate::add::Addition) -> Result<Option<String>> {
+    use crate::phone::{Photo, Taken};
+    if *shared.health.lock().unwrap() != Health::Fine || !source.accepts().contains(&crate::add::extension(&addition.file).as_str()) {
+        return Ok(None);
+    }
+    let mut file = std::fs::File::open(&addition.file)?;
+    let mut begins = [0u8; 12];
+    let Some(file_type) = file.read_exact(&mut begins).ok().and_then(|()| photo_type(&begins)) else { return Ok(None) };
+    if source.key_of(&addition.file)?.is_none() {
+        return Ok(None);
+    }
+    // A copy: the file is someone's, and may change or go.
+    let (part, mut copy) = arriving(shared)?;
+    file.seek(std::io::SeekFrom::Start(0))?;
+    std::io::copy(&mut file, &mut copy)?;
+    // As the source will say: with no time of its own, the file's.
+    let modified = file.metadata()?.modified().unwrap_or_else(|_| SystemTime::now());
+    let mut photo = Photo::of_file(&part.0, extension(file_type), millis(modified) as i64);
+    if let Some(name) = addition.file.file_name() {
+        photo.name = name.to_string_lossy().into_owned();
+    }
+    if photo.width.is_none() || photo.height.is_none() {
+        (photo.width, photo.height) = crate::render::size(&std::fs::File::open(&part.0)?).map(|(w, h)| (w.into(), h.into())).unzip();
+    }
+    Ok((place(shared, Some(&source.id()), part, file_type, &photo)? == Taken::Arrived).then_some(photo.id))
+}
+
+/// A photo put in the library ahead of its source (`ahead`), which did not
+/// take it.
+fn take_back(shared: &Shared, id: &str) {
+    let _still = shared.storage.library_moving.read().unwrap_or_else(PoisonError::into_inner);
+    let gone = crate::db::open(&shared.storage.library().join("library.sqlite")).and_then(|mut db| {
+        Ok(crate::db::take_back(&mut db, id)?.then(|| library_version(&db)))
+    });
+    match gone {
+        Ok(Some(version)) => {
+            shared.broadcast(json!({"event": "library_changed", "version": version, "added": 0, "removed": 1}));
+            shared.broadcast(sources_event(shared));
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("pinholed: taking {id} back: {e:#}"),
+    }
+}
+
+fn library_version(db: &rusqlite::Connection) -> i64 {
+    crate::db::meta(db, "library_version").and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+/// What kind of photo a file is, by how it begins; None for any that is not
+/// put in the library ahead of its source.
+fn photo_type(begins: &[u8; 12]) -> Option<&'static str> {
+    match begins {
+        [0xff, 0xd8, 0xff, ..] => Some("public.jpeg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("public.png"),
+        [_, _, _, _, b'f', b't', b'y', b'p', brand @ ..] if matches!(brand, b"heic" | b"heix" | b"mif1" | b"msf1" | b"hevc") => Some("public.heic"),
+        _ => None,
+    }
+}
+
+/// An empty file in the cache for a photo to come, where its original's
+/// will be.
+fn arriving(shared: &Shared) -> Result<(Part, std::fs::File)> {
+    let part = Part(part_of(&shared.storage.cache().join("original").join(format!("arriving-{:08x}", rand::random::<u32>())), None));
+    std::fs::create_dir_all(part.0.parent().expect("the cache"))?;
+    let file = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part.0)?;
+    Ok((part, file))
+}
+
+/// The photo in `part` into the library, ahead of the source shown
+/// (`wanted`, if it must be that one): as the source will describe it, its
+/// original in the cache under the key the source will have for it.
+fn place(shared: &Shared, wanted: Option<&str>, part: Part, file_type: &str, photo: &crate::phone::Photo) -> Result<crate::phone::Taken> {
+    use crate::phone::Taken;
+    use crate::source::{Asset, Kind, Rendition};
+    let got = part.0.metadata()?.len();
     // The source and its library as one pair, moved by nothing meanwhile.
     let _still = shared.storage.library_moving.read().unwrap_or_else(PoisonError::into_inner);
     let (source, library) = (shared.source(), shared.storage.library());
+    if wanted.is_some_and(|id| id != source.id()) {
+        return Ok(Taken::NoPlace);
+    }
     let Some(key) = source.key_of(&part.0)? else { return Ok(Taken::NoPlace) };
     crate::storage::private_dir(&library)?;
     let mut db = crate::db::open(&library.join("library.sqlite"))?;
@@ -1497,11 +1612,6 @@ fn arrive(shared: &Shared, photo: Option<&crate::phone::Photo>, body: &mut dyn R
     std::fs::hard_link(&part.0, &full).or_else(|_| std::fs::copy(&part.0, &full).map(|_| ()))?;
     std::fs::rename(&part.0, place(Want::Original, &key, crate::service::extension(file_type))?)?;
 
-    let described = match photo {
-        Some(photo) => photo.clone(),
-        None => crate::phone::Photo::of_file(&full, crate::service::extension(file_type), millis(SystemTime::now()) as i64),
-    };
-    let photo = &described;
     let size = got as i64;
     let rendition = |want: Want, key: &str, file_type: &str, original: bool| Rendition {
         want,
@@ -1538,13 +1648,8 @@ fn arrive(shared: &Shared, photo: Option<&crate::phone::Photo>, body: &mut dyn R
     if !crate::db::arrive(&mut db, &asset, &key, &thumb, crate::sync::now_secs())? {
         return Ok(Taken::Had);
     }
-    let version: i64 = crate::db::meta(&db, "library_version").and_then(|v| v.parse().ok()).unwrap_or(0);
-    shared.broadcast(json!({"event": "library_changed", "version": version, "added": 1, "removed": 0}));
+    shared.broadcast(json!({"event": "library_changed", "version": library_version(&db), "added": 1, "removed": 0}));
     shared.broadcast(sources_event(shared));
-    eprintln!(
-        "pinholed: {} from the phone: {} KB in {} ms, in the library {} ms later",
-        photo.name, got >> 10, received.as_millis(), (started.elapsed() - received).as_millis()
-    );
     Ok(Taken::Arrived)
 }
 

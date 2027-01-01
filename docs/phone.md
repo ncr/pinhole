@@ -55,9 +55,12 @@ as well as `assets`. The source says what its key for the file will be
 the file. So:
 
 - when iCloud's change feed brings an asset whose original has that key, it
-  takes the place of the one here (`Index::put`);
+  takes the place of the one here (`Index::put`), in a viewer open on it too;
 - the original is in the cache under that key already and is not downloaded;
 - one that iCloud had first is not added again.
+
+A photo added on this computer is shown the same way while it is sent
+([service.md](service.md), Adding).
 
 A photo iCloud never brings (deleted on the phone before it was uploaded)
 goes after seven days. Until iCloud has a photo, it cannot be made a
